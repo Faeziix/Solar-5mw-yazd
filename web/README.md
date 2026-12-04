@@ -3,6 +3,8 @@
 A local website with two pages, both from the same design model: the plant in 3D (`index.html`) and the drawing set (`drawings.html`), with sheet images and the PDF, DWG and DXF files.
 three.js and the fonts are installed locally, so it loads without any CDN.
 
+Live: https://solar-5mw-yazd.vercel.app (Vercel project `solar-5mw-yazd` on the personal account, root directory `web`). Every push to `main` on GitHub redeploys it.
+
 ```sh
 cd web
 bun install          # once

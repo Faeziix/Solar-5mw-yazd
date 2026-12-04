@@ -16,3 +16,4 @@ web/dist/
 
 # Build failure marker
 BUILD-FAILED.txt
+.env*
