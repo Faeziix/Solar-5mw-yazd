@@ -80,6 +80,10 @@ LAYOUT = {
 }
 
 PLANT = {"n_inverters": 18, "n_mv_stations": 2, "tables_per_inverter": 12}
+# MV station skid, west to east for the west station (mirrored on the east): RMU | transformer | LV board.
+# The LV board sits at the road end, next to the LV trench; the MV cable leaves the RMU end to the north.
+STATION = {"rmu_len_m": 2.0, "tx_len_m": 3.2, "lv_len_m": 2.8, "rmu_off_m": 1.0}
+DEGRADATION_PCT_YR = 0.4   # linear module degradation after year 1 (LID in year 1 is in the loss tree); from the module warranty
 
 # Site boundary, local grid in metres (origin = SW corner, +y = north)
 SITE = [(0, 0), (436, 0), (452, 100), (431, 186), (34, 192), (0, 140)]
@@ -452,7 +456,8 @@ def mv_route(st, poc, xc):
     top = st["y"] + st["h"] / 2
     yb = poc["y"] - 0.8 if st["side"] == "W" else poc["y"] + 0.8
     bx0 = poc["x"] - poc["w"] / 2
-    return [(st["x"], top), (st["x"], top + 1.5), (mx, top + 1.5), (mx, yb), (bx0, yb)]
+    rx = st["x"] + sgn * (st["w"] / 2 - STATION["rmu_off_m"])   # RMU at the skid's outer end, LV board at the road end
+    return [(rx, top), (rx, top + 1.5), (mx, top + 1.5), (mx, yb), (bx0, yb)]
 
 
 def mv_and_sc(inverters, stations, poc, tap, xc):
@@ -556,24 +561,61 @@ def energy(n_modules, n_inv, ac_lv_loss, geo):
                                            u_c=29.0, u_v=0.0, module_efficiency=MODULE["efficiency"], alpha_absorption=0.9)
     p_stc = n_modules * MODULE["pmax_w"]
     pdc = pvlib.pvsystem.pvwatts_dc(poa_eff, t_cell, p_stc, MODULE["gamma_pmax_pct"] / 100)
+    mwh = lambda s_: float(s_.sum()) / 1e6   # noqa: E731
+    tree = [["Nominal at STC, open-field POA", p_stc * poa_open.sum() / 1e9],
+            ["Row shading and sky masking", p_stc * front_eff.sum() / 1e9],
+            ["Rear-side gain (bifacial)", p_stc * poa_eff.sum() / 1e9],
+            ["Module temperature", mwh(pdc)]]
     dc_keys = ("iam", "spectral", "low_irradiance", "soiling", "mismatch", "dc_wiring", "lid_letid")
+    dc_names = {"iam": "Incidence angle (IAM)", "spectral": "Spectral", "low_irradiance": "Low irradiance",
+                "soiling": "Soiling", "mismatch": "Module mismatch", "dc_wiring": "DC wiring", "lid_letid": "LID / LeTID"}
+    run_ = tree[-1][1]
+    for k in dc_keys:
+        run_ *= 1 - LOSSES[k]
+        tree.append([dc_names[k], run_])
     pdc = pdc * float(np.prod([1 - LOSSES[k] for k in dc_keys]))
     # MPPT current limit: 2 strings per MPPT, current scales with effective irradiance (after soiling)
     i_mppt = INVERTER["inputs_per_mppt"] * MODULE["imp_a"] * poa_eff / 1000 * (1 - LOSSES["soiling"])
     pdc_lim = pdc * (INVERTER["i_mppt_max_a"] / i_mppt.where(i_mppt > 0)).clip(upper=1).fillna(1)
     mppt_loss = 1 - pdc_lim.sum() / pdc.sum()
     pdc = pdc_lim
+    tree.append(["MPPT current limit", mwh(pdc)])
     eta = INVERTER["eff_euro"]
     pac_nom = n_inv * INVERTER["p_ac_kw"] * 1e3
     pac = pvlib.inverter.pvwatts(pdc, pac_nom / eta, eta_inv_nom=eta).clip(lower=0)  # pdc0 = DC input at rated AC
-    pac = pac * (1 - ac_lv_loss) * (1 - LOSSES["transformer"]) * (1 - LOSSES["aux_mv_night"])
+    inv_clip = float((pdc * eta - pac_nom).clip(lower=0).sum()) / 1e6
+    tree.append(["Inverter efficiency", mwh(pac) + inv_clip])
+    tree.append(["Inverter clipping (AC rating)", mwh(pac)])
+    pac = pac * (1 - ac_lv_loss)
+    tree.append(["LV AC cables", mwh(pac)])
+    pac = pac * (1 - LOSSES["transformer"])
+    tree.append(["MV transformer", mwh(pac)])
+    pac = pac * (1 - LOSSES["aux_mv_night"])
+    tree.append(["Auxiliaries and night losses", mwh(pac)])
     clip_export = pac.clip(upper=PROJECT["export_limit_mw"] * 1e6)
+    tree.append([f"Export limit {PROJECT['export_limit_mw']:.0f} MW at POC", mwh(clip_export)])
     e = clip_export.sum() / 1e6 * (1 - LOSSES["availability"])  # MWh
+    tree.append(["Availability", e])
     poa_kwh = poa_open.sum() / 1e3
     pr = e * 1e3 / (p_stc / 1e3 * poa_kwh)
     check("MPPT current-limit energy loss <= 0.5 %", mppt_loss <= 0.005, round(mppt_loss * 100, 2), 0.5, "inverter datasheet, hourly TMY")
     sigma = 0.06
-    monthly = (clip_export * (1 - LOSSES["availability"])).groupby(clip_export.index.month).sum() / 1e6
+    e_hour = clip_export * (1 - LOSSES["availability"])
+    monthly = e_hour.groupby(clip_export.index.month).sum() / 1e6
+    mo = idx.month
+    tamb = pd.Series(tmy["temp_air"].values, index=idx)
+    month_rows = []
+    for m_ in range(1, 13):
+        sel = mo == m_
+        poa_m = float(poa_open[sel].sum()) / 1e3
+        e_m = float(e_hour[sel].sum()) / 1e6
+        month_rows.append({"ghi": round(float(ghi[sel].sum()) / 1e3, 1), "poa": round(poa_m, 1),
+                           "tamb": round(float(tamb[sel].mean()), 1), "e_mwh": round(e_m, 1),
+                           "yield": round(e_m * 1e3 / (p_stc / 1e3), 1), "pr": round(e_m * 1e3 / (p_stc / 1e3 * poa_m), 3)})
+    # mean power export by month and hour, Iran standard time (UTC+3:30, no daylight saving since 2022)
+    loc_t = idx + pd.Timedelta(hours=3.5)
+    hm = (pd.Series(e_hour.values, index=loc_t).groupby([loc_t.month, loc_t.hour]).mean() / 1e6).unstack(fill_value=0.0)
+    heat = [[round(float(hm.loc[m_].get(h_, 0.0)), 3) for h_ in range(24)] for m_ in range(1, 13)]
     return {"ghi_kwh_m2": round(ghi.sum() / 1e3), "poa_kwh_m2": round(poa_kwh),
             "front_eff_kwh_m2": round(front_eff.sum() / 1e3), "rear_eff_kwh_m2": round(rear.sum() / 1e3),
             "transposition": "Hay-Davies; infinite-sheds view factors (pvlib)",
@@ -586,7 +628,11 @@ def energy(n_modules, n_inv, ac_lv_loss, geo):
             "export_clipping_mwh": round((pac.sum() - clip_export.sum()) / 1e6, 1),
             "inverter_clipping_mwh": round(float((pdc * eta - pac_nom).clip(lower=0).sum()) / 1e6, 1),
             "monthly_mwh": [round(v, 1) for v in monthly.values], "sigma": sigma,
-            "tmy_tmin_c": round(float(tmy["temp_air"].min()), 1), "tmy_tmax_c": round(float(tmy["temp_air"].max()), 1)}
+            "tmy_tmin_c": round(float(tmy["temp_air"].min()), 1), "tmy_tmax_c": round(float(tmy["temp_air"].max()), 1),
+            "irradiation_kwh_m2": {"ghi": round(ghi.sum() / 1e3, 1), "poa_open": round(poa_kwh, 1),
+                                   "front_eff": round(front_eff.sum() / 1e3, 1), "poa_eff": round(poa_eff.sum() / 1e3, 1)},
+            "loss_tree": [[k_, round(v_, 1)] for k_, v_ in tree], "months": month_rows, "heat_mw": heat,
+            "temperature_loss": round(1 - tree[3][1] / tree[2][1], 4), "degradation_pct_yr": DEGRADATION_PCT_YR}
 
 
 # ---------------------------------------------------------------- run
@@ -642,7 +688,7 @@ def main():
                  "fence_len_m": round(fence_len), "xc": xc, "gate": {"x": xc, "y": round(gate_y, 2), "w": 6.0},
                  "tanks": tanks, "tap": tap, "ohl_y": oh_y},
         "sizing": sizing, "geometry": geo, "tables": tables, "inverters": inverters,
-        "stations": stations, "poc": poc, "cables": cab, "mv": mv, "energy": en,
+        "stations": stations, "station_layout": STATION, "poc": poc, "cables": cab, "mv": mv, "energy": en,
         "summary": {"n_tables": n_tables, "n_strings": n_strings, "n_modules": n_modules, "n_inverters": n_inv,
                     "p_dc_kwp": round(n_modules * MODULE["pmax_w"] / 1000, 2),
                     "p_dc_mwp": round(p_dc, 3), "p_ac_mw": p_ac, "export_mw": PROJECT["export_limit_mw"],

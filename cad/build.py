@@ -1,6 +1,6 @@
 """Build the drawing set in CADCraft over MCP from out/model.json.
 
-One DWG: model space in metres (1 unit = 1 m) for the site and details, nine A1 layouts in mm.
+One DWG: model space in metres (1 unit = 1 m) for the site and details, seventeen A1 layouts in mm.
 The single line diagram is drawn straight on its A1 layout (paper space, no viewport scale).
 Viewport scale = paper mm per model metre: 1:1000 -> 1.0, 1:500 -> 2.0, 1:250 -> 4.0, 1:50 -> 20.0, 1:20 -> 50.0.
 Every sheet's title block carries a short hash of model.json; the build checks the file did not change while drawing.
@@ -35,10 +35,11 @@ OUT = ROOT / "out"
 TMP = OUT / "_build"
 FAILED = OUT / "BUILD-FAILED.txt"
 DWG = "KAVIR-5MW"
-REV = "C"
+REV = "D"
 REV_HISTORY = [("A", "2026-12-04", "ISSUED FOR REVIEW"),
                ("B", "2026-12-04", "REVIEW COUNCIL COMMENTS INCORPORATED"),
-               ("C", "2026-12-04", "STRING MAPS E-102/103, DC DIAGRAM E-202; 2ND REVIEW")]
+               ("C", "2026-12-04", "STRING MAPS E-102/103, DC DIAGRAM E-202; 2ND REVIEW"),
+               ("D", "2026-12-04", "ADDED G-002, C-102/103, E-002/003, E-401, E-501, S-102")]
 REV_DATE = REV_HISTORY[-1][1]
 
 
@@ -265,7 +266,8 @@ X("setvar", name="PSLTSCALE", value=1)
 X("setvar", name="LTSCALE", value=0.6)
 X("setvar", name="MIRRTEXT", value=0)
 X("wipeout", frames="off")
-DIMSTYLES = (("D-1000", 1.0), ("D-250", 0.25), ("D-100", 0.1), ("D-50", 0.05), ("D-20", 0.02))
+DIMSTYLES = (("D-1000", 1.0), ("D-250", 0.25), ("D-200", 0.2), ("D-100", 0.1), ("D-50", 0.05), ("D-25", 0.025),
+             ("D-20", 0.02), ("D-5", 0.005))
 for nm, s in DIMSTYLES:
     X("dimstyle", name=nm, DIMSCALE=s, DIMTXT=2.2, DIMASZ=1.8, DIMEXO=1.0, DIMEXE=1.2,
       DIMGAP=0.8, DIMDEC=2, DIMTAD=1, DIMTXSTY="ENG", DIMCLRD=8, DIMCLRE=8, DIMCLRT=7)
@@ -290,6 +292,8 @@ LAYERS = [
     ("E-SLD-COM", 8, "DASHED", 0.18), ("E-SLD-TXT", 7, "Continuous", 0.18),
     ("TB", 7, "Continuous", 0.35), ("TB-THIN", 7, "Continuous", 0.13),
     ("P-NOTE", 7, "Continuous", 0.18), ("P-LEG", 7, "Continuous", 0.25),
+    ("E-EQP", 7, "Continuous", 0.35), ("E-EQP-THIN", 7, "Continuous", 0.18), ("E-EQP-HID", 8, "HIDDEN2", 0.18),
+    ("E-CBL", "230,120,0", "DASHED", 0.35),
 ]
 # string-map layers: frozen in every viewport by default, thawed only on E-102 / E-103
 STR_LAYERS = [("E-STR-FILL", 7, "Continuous", 0.0), ("E-STR-TXT", 7, "Continuous", 0.13),
@@ -299,6 +303,13 @@ for nm, col, lt, lw in LAYERS + STR_LAYERS:
 for nm, *_ in STR_LAYERS:
     X("layer.set", name=nm, newVpFreeze=True)
 STR_LAYER_NAMES = [nm for nm, *_ in STR_LAYERS]
+# overlays for one sheet each (setting-out, piles, label locations): frozen in every viewport unless thawed
+OVL_LAYERS = [("C-SETOUT", "190,0,110", "Continuous", 0.25), ("C-SETOUT-TXT", "190,0,110", "Continuous", 0.13),
+              ("S-PILE", "140,70,20", "Continuous", 0.13), ("S-PILE-TXT", 7, "Continuous", 0.09),
+              ("S-PILE-DIM", 8, "Continuous", 0.13), ("G-LABEL", "225,110,0", "Continuous", 0.3)]
+for nm, col, lt, lw in OVL_LAYERS:
+    layer(nm, col, lt, lw)
+    X("layer.set", name=nm, newVpFreeze=True)
 layer("VPORT", 8, "Continuous", 0.13, plot=False)
 
 BLOCK_COLS = ["31,119,180", "255,127,14", "44,160,44", "214,39,40", "148,103,189",
@@ -738,6 +749,459 @@ for sec in SECTIONS:
         lead(arrow, (lx0, TY0 - 0.1 - q * 0.22), text, hl)
 
 
+# ================================================================== MODEL: REV D SHEETS (C-102, C-103, E-002, E-501, S-102)
+from shapely.geometry import LineString, Point  # noqa: E402
+from shapely.ops import linemerge  # noqa: E402
+
+ca_, sa_ = math.cos(beta), math.sin(beta)
+RAF_OFF = 0.2      # underside of the rafter below the module plane, as on S-101: post tops sit there
+POST_TOP = {fr: clr + s_ * sa_ - RAF_OFF * ca_ for fr, s_ in (("F", S_FRONT), ("R", S_REAR))}
+PILE_DY = {"F": S_FRONT * ca_, "R": S_REAR * ca_}
+
+# ---- piles: every post of every table; ID <table>-<frame><F|R>, frames numbered from the west
+piles = []
+for t in tables:
+    for k in range(F_N):
+        for fr in ("F", "R"):
+            piles.append({"id": f"{t['tag']}-{k + 1}{fr}", "table": t["tag"], "inv": f"INV-{t['inv']:02d}", "type": fr,
+                          "x": round(t["x"] + F_OV + k * F_SP, 3), "y": round(t["y"] + PILE_DY[fr], 3)})
+if len(piles) != SUM["piles"]:
+    die(f"piles generated {len(piles)} != model {SUM['piles']}")
+on("S-PILE")
+for p_ in piles:
+    hatch([circ(p_["x"], p_["y"], 0.22)], "SOLID")
+on("S-PILE-TXT")
+for p_ in piles:
+    if p_["type"] == "F":
+        tx(p_["x"], p_["y"] - 0.42, p_["id"], 0.3, "TC")
+    else:
+        tx(p_["x"], p_["y"] + 0.42, p_["id"], 0.3, "BC")
+# typical bay dimensions (C-103, 1:200) on W01-01 and its neighbours
+X("dimstyle.current", name="D-200")
+on("S-PILE-DIM")
+t0 = min((t for t in tables if t["side"] == "W" and t["row"] == 0), key=lambda t: t["x"])
+t0n = min((t for t in tables if t["side"] == "W" and t["row"] == 0 and t["x"] > t0["x"]), key=lambda t: t["x"])
+t0r = min((t for t in tables if t["side"] == "W" and t["row"] == 1), key=lambda t: t["x"])
+px0, py0 = t0["x"], t0["y"]
+yd_ = py0 - 1.6
+yu_ = py0 + TD + 1.6
+dim((px0, py0 + TD), (px0 + F_OV, py0 + TD), (px0 + F_OV / 2, yu_), f"{F_OV:.2f}")
+for k in range(F_N - 1):
+    xa = px0 + F_OV + k * F_SP
+    dim((xa, py0), (xa + F_SP, py0), (xa + F_SP / 2, yd_), f"{F_SP:.2f}")
+dim((px0 + TL - F_OV, py0 + TD), (px0 + TL, py0 + TD), (px0 + TL - F_OV / 2, yu_), f"{F_OV:.2f}")
+dim((px0 + TL, py0 + TD), (t0n["x"], py0 + TD), ((px0 + TL + t0n["x"]) / 2, yu_ + 1.6), f"GAP {t0n['x'] - px0 - TL:.2f}")
+dim((px0, py0), (px0 + TL, py0), (px0 + TL / 2, py0 - 3.4), f"TABLE {TL:.2f}")
+xv_ = px0 - 1.4
+dim((px0, py0), (px0, py0 + PILE_DY["F"]), (xv_, py0 - 1.1), f"{PILE_DY['F']:.2f}")
+dim((px0, py0 + PILE_DY["F"]), (px0, py0 + PILE_DY["R"]), (xv_, py0 + (PILE_DY["F"] + PILE_DY["R"]) / 2), f"{PILE_DY['R'] - PILE_DY['F']:.2f}")
+dim((px0, py0 + PILE_DY["R"]), (px0, py0 + TD), (xv_, py0 + (PILE_DY["R"] + TD) / 2), f"{TD - PILE_DY['R']:.2f}")
+dim((px0, py0), (px0, t0r["y"]), (px0 - 3.4, (py0 + t0r["y"]) / 2), f"PITCH {PITCH:.2f}")
+
+# ---- setting-out: control points, table SW corners, key points
+CPS = [("CP1", -5.0, -5.0), ("CP2", 441.0, -5.0), ("CP3", 436.0, 191.0), ("CP4", -5.0, 145.0)]
+on("C-SETOUT")
+for nm, x_, y_ in CPS:
+    circ(x_, y_, 2.0)
+    pl([(x_, y_ + 1.6), (x_ - 1.4, y_ - 0.8), (x_ + 1.4, y_ - 0.8)], closed=True)
+for t in tables:
+    ln((t["x"] - 0.9, t["y"]), (t["x"] + 0.9, t["y"]))
+    ln((t["x"], t["y"] - 0.9), (t["x"], t["y"] + 0.9))
+on("C-SETOUT-TXT")
+for nm, x_, y_ in CPS:
+    bold(x_ + (3.0 if x_ < XC else -3.0), y_ + 2.5, nm, 2.4, "BL" if x_ < XC else "BR")
+
+
+def table_at(x_, y_):
+    for t in tables:
+        if t["x"] - 0.1 <= x_ <= t["x"] + TL + 0.1 and t["y"] - 0.1 <= y_ <= t["y"] + TD + 0.1:
+            return t["tag"]
+    return "-"
+
+
+KEYP = [(nm, "SURVEY CONTROL POINT, CONCRETE MONUMENT (TO BE SET)", x_, y_) for nm, x_, y_ in CPS]
+for k, (nm, xx, yy) in enumerate((("SW", bx0, by0), ("SE", bx0 + poc["w"], by0), ("NE", bx0 + poc["w"], by0 + poc["h"]),
+                                   ("NW", bx0, by0 + poc["h"]))):
+    KEYP.append((f"B{k + 1}", f"MV SWITCHGEAR & CONTROL BUILDING, {nm} CORNER (WALL OUTSIDE)", xx, yy))
+for st in stns:
+    KEYP.append((st["tag"], f"MV STATION SKID, CENTRE ({st['w']:.1f} x {st['h']:.1f} m, LONG SIDE E-W)", st["x"], st["y"]))
+for k, tk in enumerate(S["tanks"]):
+    KEYP.append((f"TK{k + 1}", f"WATER TANK, CENTRE (Ø {2 * tk['r']:.1f} m)", tk["x"], tk["y"]))
+KEYP += [("G1", "MAIN GATE, CENTRE OF OPENING", XC, gy), ("TP", "NEW 20 kV TAP POLE, CENTRE", tap["x"], tap["y"]),
+         ("R1", "SPINE ROAD CENTRELINE, SOUTH END", XC, 1.0), ("R2", "SPINE ROAD CENTRELINE, NORTH END AT GATE", XC, gy - 0.5)]
+for i in invs:
+    KEYP.append((i["tag"], f"STRING INVERTER, CENTRE, ON REAR POSTS OF {table_at(i['x'], i['y'])}", i["x"], i["y"]))
+on("C-SETOUT")
+for nm, _, x_, y_ in KEYP[len(CPS):]:
+    circ(x_, y_, 1.1)
+
+# ---- label locations (E-501 key plan)
+fence_ring = LineString(S["fence"])
+n_fence_signs = math.ceil(fence_ring.length / 50.0)
+trench_lines = [LineString(c_["route"]) for c_ in M["cables"]["lv"]] + [LineString(m_["route"]) for m_ in MVD["mv"]]
+trench_union = linemerge(unary_union(trench_lines))
+trench_parts = list(trench_union.geoms) if hasattr(trench_union, "geoms") else [trench_union]
+marker_pts = []
+for ls in trench_parts:
+    cand = [ls.interpolate(d_) for d_ in [k * 50.0 for k in range(int(ls.length // 50) + 1)] + [ls.length]]
+    cand += [Point(q) for q in ls.coords]
+    for q in cand:
+        if all(q.distance(p_) > 8.0 for p_ in marker_pts):
+            marker_pts.append(q)
+on("G-LABEL")
+for i in invs:
+    hatch([pl([(i["x"], i["y"] + 3.2), (i["x"] - 2.8, i["y"] - 1.6), (i["x"] + 2.8, i["y"] - 1.6)], closed=True)], "SOLID")
+for st in stns:
+    rect(st["x"] - 7, st["y"] - 5, st["x"] + 7, st["y"] + 5)
+pcx, pcy = poc["x"], poc["y"]
+pl([(pcx - 11, pcy), (pcx, pcy + 8), (pcx + 11, pcy), (pcx, pcy - 8)], closed=True)
+pl([(XC - 6, gy + 2), (XC - 6, gy + 12), (XC + 2, gy + 9), (XC - 6, gy + 6)])
+for k in range(n_fence_signs):
+    q = fence_ring.interpolate(k * fence_ring.length / n_fence_signs)
+    hatch([circ(q.x, q.y, 1.8)], "SOLID")
+for q in marker_pts:
+    rect(q.x - 1.2, q.y - 1.2, q.x + 1.2, q.y + 1.2)
+
+# ---- earthing quantities (E-401), from the routes the model measured
+earth_lv_m = unary_union([LineString(c_["route"]) for c_ in M["cables"]["lv"]]).length
+earth_mv_m = unary_union([LineString(m_["route"]) for m_ in MVD["mv"]]).length
+ring_st_m = sum(2 * ((st["w"] + 3.0) + (st["h"] + 3.0)) for st in stns)
+ring_bl_m = 2 * ((poc["w"] + 3.0) + (poc["h"] + 3.0))
+rows_xy = {}
+for t in tables:
+    rows_xy.setdefault((t["side"], t["row"]), []).append(t["x"])
+row_cond_m = sum(max(v) + TL - min(v) + 2.0 for v in rows_xy.values())
+n_jumpers = sum(len(v) - 1 for v in rows_xy.values())
+
+# ================================================================== MODEL: S-102 TABLE DETAILS (origin 700, 0)
+EX0 = 700.0
+on("S-GRND")
+ln((EX0 - 1.0, 0), (EX0 + TL + 1.0, 0))
+hatch([pl([(EX0 - 1.0, 0), (EX0 + TL + 1.0, 0), (EX0 + TL + 1.0, -0.3), (EX0 - 1.0, -0.3)], closed=True)], "EARTH", scale=0.02)
+z_lo, z_mid, z_up = clr, clr + mod_l * sa_, clr + (mod_l + LI["module_gap_m"]) * sa_
+z_top = G["top_edge_m"]
+on("E-PV-MODL")
+for k in range(MPS):
+    xa = EX0 + k * mw
+    rect(xa, z_lo, xa + MOD["width_m"], z_mid)
+    rect(xa, z_up, xa + MOD["width_m"], z_top)
+on("S-STRC")
+rect(EX0, z_lo, EX0 + TL, z_top)
+for k in range(F_N):
+    xf = EX0 + F_OV + k * F_SP
+    pl([(xf - 0.075, z_lo), (xf - 0.075, 0), (xf + 0.075, 0), (xf + 0.075, z_lo)])
+    on("S-HIDN")
+    pl([(xf - 0.075, 0), (xf - 0.075, -emb), (xf + 0.075, -emb), (xf + 0.075, 0)])
+    ln((xf - 0.075, z_lo), (xf - 0.075, POST_TOP["R"]))
+    ln((xf + 0.075, z_lo), (xf + 0.075, POST_TOP["R"]))
+    on("S-STRC")
+X("dimstyle.current", name="D-100")
+on("G-DIM")
+dim((EX0, z_top), (EX0 + TL, z_top), (EX0 + TL / 2, z_top + 0.9), f"{TL:.2f}")
+xf0 = EX0 + F_OV
+dim((EX0, -emb), (xf0, -emb), (EX0 + F_OV / 2, -emb - 0.6), f"{F_OV:.2f}")
+for k in range(F_N - 1):
+    dim((xf0 + k * F_SP, -emb), (xf0 + (k + 1) * F_SP, -emb), (xf0 + (k + 0.5) * F_SP, -emb - 0.6), f"{F_SP:.2f}")
+dim((EX0 + TL - F_OV, -emb), (EX0 + TL, -emb), (EX0 + TL - F_OV / 2, -emb - 0.6), f"{F_OV:.2f}")
+dim((EX0 + TL, 0), (EX0 + TL, z_lo), (EX0 + TL + 0.9, z_lo / 2), f"{clr:.2f}")
+dim((EX0 + TL, 0), (EX0 + TL, z_top), (EX0 + TL + 2.0, z_top / 2), f"{z_top:.2f}")
+dim((EX0 - 0.3, 0), (EX0 - 0.3, -emb), (EX0 - 1.0, -emb / 2), f"{emb:.2f}*")
+lead((EX0 + 3 * mw + 0.5, (z_up + z_top) / 2), (EX0 - 2.2, z_top + 0.9), f"PV MODULES, 2 ROWS x {MPS} ({2 * MPS}) PORTRAIT", 0.22)
+lead((xf0 + 2 * F_SP, 0.4), (EX0 + TL * 0.42, -emb - 1.6), f"FRAME (TYP. x {F_N}): FRONT AND REAR POST IN LINE, REAR SHOWN HIDDEN", 0.22)
+
+# ---- section at 1:20 (origin 745, 0), looking west: south on the left
+SX = 760.0
+
+
+def SP(s, off=0.0):
+    """Point on the module plane at slope distance s from the lower edge, `off` below the plane."""
+    return (SX + s * ca_ + off * sa_, clr + s * sa_ - off * ca_)
+
+
+slope_ = G["slope_len_m"]
+on("S-GRND")
+ln((SX - 0.6, 0), (SX + TD + 0.9, 0))
+hatch([pl([(SX - 0.6, 0), (SX + TD + 0.9, 0), (SX + TD + 0.9, -0.15), (SX - 0.6, -0.15)], closed=True)], "EARTH", scale=0.006)
+on("S-STRC")
+for k in range(2):
+    s0 = k * (mod_l + LI["module_gap_m"])
+    pl([SP(s0), SP(s0 + mod_l), SP(s0 + mod_l, 0.035), SP(s0, 0.035)], closed=True)
+PURL = (0.45, mod_l - 0.45, mod_l + 0.47, slope_ - 0.45)
+for s_ in PURL:
+    pl([SP(s_ - 0.03, 0.035), SP(s_ + 0.03, 0.035), SP(s_ + 0.03, 0.115), SP(s_ - 0.03, 0.115)], closed=True)
+pl([SP(0.1, 0.115), SP(slope_ - 0.1, 0.115), SP(slope_ - 0.1, RAF_OFF), SP(0.1, RAF_OFF)], closed=True)
+post_x = {}
+for fr, s_ in (("F", S_FRONT), ("R", S_REAR)):
+    top_ = SP(s_, RAF_OFF)
+    post_x[fr] = top_[0]
+    pl([(top_[0] - 0.075, top_[1] - 0.075 * math.tan(beta)), (top_[0] - 0.075, 0), (top_[0] + 0.075, 0),
+        (top_[0] + 0.075, top_[1] + 0.075 * math.tan(beta))])
+    on("S-HIDN")
+    pl([(top_[0] - 0.075, 0), (top_[0] - 0.075, -emb), (top_[0], -emb - 0.12), (top_[0] + 0.075, -emb), (top_[0] + 0.075, 0)])
+    on("S-STRC")
+    for dz in (0.05, 0.11):
+        circ(top_[0], top_[1] - dz - 0.03, 0.012)
+bb0 = (post_x["F"] + 0.075, 0.35)
+bb1 = (post_x["R"] - 0.075, POST_TOP["R"] - 0.25)
+ux_, uy_ = bb1[0] - bb0[0], bb1[1] - bb0[1]
+ll_ = math.hypot(ux_, uy_)
+nx_, ny_ = -uy_ / ll_ * 0.025, ux_ / ll_ * 0.025
+pl([(bb0[0] + nx_, bb0[1] + ny_), (bb1[0] + nx_, bb1[1] + ny_), (bb1[0] - nx_, bb1[1] - ny_), (bb0[0] - nx_, bb0[1] - ny_)], closed=True)
+for q in (bb0, bb1):
+    circ(q[0] + ux_ / ll_ * 0.04, q[1] + uy_ / ll_ * 0.04, 0.012)
+# detail callouts on the section
+on("G-ANNO")
+for no_, q in (("1", SP(PURL[2], 0.0)), ("2", SP(S_REAR, RAF_OFF + 0.05)), ("3", (post_x["F"], 0.0))):
+    circ(q[0], q[1], 0.16)
+    bold(q[0] - 0.24, q[1] + 0.2, no_, 0.09, "MC")
+    circ(q[0] - 0.24, q[1] + 0.2, 0.08)
+X("dimstyle.current", name="D-20")
+on("G-DIM")
+low_ = SP(0)
+top_e = SP(slope_)
+dim((post_x["F"], -emb - 0.35), (post_x["R"], -emb - 0.35), ((post_x["F"] + post_x["R"]) / 2, -emb - 0.5), f"{post_x['R'] - post_x['F']:.2f}")
+dim((low_[0], -emb - 0.35), (post_x["F"], -emb - 0.35), ((low_[0] + post_x["F"]) / 2, -emb - 0.5), f"{post_x['F'] - low_[0]:.2f}")
+dim((post_x["R"], -emb - 0.35), (top_e[0], -emb - 0.35), ((post_x["R"] + top_e[0]) / 2, -emb - 0.5), f"{top_e[0] - post_x['R']:.2f}")
+dim((low_[0], -emb - 0.8), (top_e[0], -emb - 0.8), ((low_[0] + top_e[0]) / 2, -emb - 0.95), f"{TD:.2f}")
+dim((SX - 0.35, 0), (SX - 0.35, low_[1]), (SX - 0.5, low_[1] / 2), f"{clr:.2f}")
+dim((SX - 0.35, 0), (SX - 0.35, -emb), (SX - 0.5, -emb / 2), f"{emb:.2f}*")
+for fr in ("F", "R"):
+    dim((post_x[fr] + 0.075, 0), (post_x[fr] + 0.075, POST_TOP[fr]), (post_x[fr] + 0.32, POST_TOP[fr] / 2), f"{POST_TOP[fr]:.2f}")
+dim((top_e[0] + 0.25, 0), (top_e[0] + 0.25, top_e[1]), (top_e[0] + 0.45, top_e[1] / 2), f"{G['top_edge_m']:.2f}")
+on("G-ANNO")
+ln(low_, (low_[0] + 0.7, low_[1]))
+arc(low_[0], low_[1], 0.55, 0, TILT)
+tx(low_[0] + 0.6, low_[1] + 0.04, f"{TILT:.0f}°", 0.07, "BL")
+hs_ = 0.05
+lx_r = SX + TD + 0.6
+lead(SP(slope_ * 0.85, 0.0), (lx_r, top_e[1] + 0.35), f"PV MODULE {MOD['pmax_w']} W, {mod_l:.3f} x {MOD['width_m']:.3f} m, FRAME 35 mm", hs_)
+lead(SP(PURL[3], 0.08), (lx_r, top_e[1] - 0.05), "PURLIN, Z-SECTION, 4 LINES PER TABLE (CLAMP ZONES)", hs_)
+lead(SP(slope_ - 0.35, 0.16), (lx_r, top_e[1] - 0.4), "RAFTER, C-SECTION, ONE PER FRAME", hs_)
+lead((post_x["R"] + 0.075, 1.2), (lx_r, 1.25), "REAR POST / DRIVEN PILE, C-SECTION, HDG", hs_)
+lead(((bb0[0] + bb1[0]) / 2, (bb0[1] + bb1[1]) / 2), (lx_r, 0.75), "DIAGONAL BRACE, BOLTED BOTH ENDS", hs_)
+lead((post_x["F"] - 0.075, 0.55), (SX - 0.25, 1.3), "FRONT POST / PILE", hs_)
+lead((post_x["R"], -emb * 0.6), (lx_r, -emb * 0.55), f"*EMBEDMENT {emb:.1f} m PLACEHOLDER:\\PFROM PILE PULL-OUT AND LATERAL TESTS", hs_)
+on("G-ANNO")
+tx(SX - 0.55, 0.06, "S", 0.1, "BL")
+tx(SX + TD + 0.85, 0.06, "N", 0.1, "BR")
+
+# ---- 1:5 details
+D1X, D2X, D3X = 775.0, 778.0, 781.0
+gap_ = LI["module_gap_m"] / 2
+on("S-STRC")
+for sg in (-1, 1):                                          # two module frames either side of the mid clamp
+    xa, xb = D1X + sg * gap_, D1X + sg * 0.2
+    rect(min(xa, xb), 0.0, max(xa, xb), 0.035)
+    ln((min(xa, xb), 0.031), (max(xa, xb), 0.031))
+    ln((xa + sg * 0.03, 0.0), (xa + sg * 0.03, 0.031))
+rect(D1X - 0.022, 0.035, D1X + 0.022, 0.043)               # mid clamp cap and stem
+rect(D1X - 0.006, 0.0, D1X + 0.006, 0.035)
+rect(D1X - 0.04, -0.003, D1X + 0.04, 0.0)                  # purlin top flange, web, bottom flange
+rect(D1X - 0.04, -0.1, D1X - 0.037, -0.003)
+rect(D1X - 0.09, -0.103, D1X - 0.037, -0.1)
+on("S-HIDN")
+ln((D1X, 0.043), (D1X, -0.016))
+on("S-STRC")
+rect(D1X - 0.009, -0.013, D1X + 0.009, -0.003)
+xe_ = D1X + 0.5                                            # end clamp
+rect(xe_ - 0.2, 0.0, xe_, 0.035)
+ln((xe_ - 0.2, 0.031), (xe_, 0.031))
+pl([(xe_ - 0.012, 0.043), (xe_ + 0.03, 0.043), (xe_ + 0.03, 0.0), (xe_ + 0.004, 0.0), (xe_ + 0.004, 0.035), (xe_ - 0.012, 0.035)], closed=True)
+rect(xe_ - 0.1, -0.003, xe_ + 0.08, 0.0)
+on("S-HIDN")
+ln((xe_ + 0.017, 0.043), (xe_ + 0.017, -0.016))
+hd_ = 0.011
+lead((D1X, 0.043), (D1X + 0.05, 0.2), "MID CLAMP, Al, M8 A2-70 BOLT,\\PSERRATED FLANGE NUT (BONDS FRAMES)", hd_)
+lead((D1X - 0.12, 0.035), (D1X - 0.07, 0.12), "MODULE FRAME 35 mm", hd_)
+lead((D1X - 0.038, -0.06), (D1X + 0.02, -0.15), "PURLIN, Z-SECTION, HDG", hd_)
+lead((xe_ + 0.03, 0.03), (xe_ + 0.06, 0.1), "END CLAMP, Al", hd_)
+lead((D1X + 0.12, 0.033), (D1X + 0.17, -0.22), "CLAMP ZONE PER MODULE MANUAL\\P(TYP. 0.20-0.25 L FROM ENDS)", hd_)
+X("dimstyle.current", name="D-5")
+on("G-DIM")
+dim((D1X - gap_, 0.0), (D1X + gap_, 0.0), (D1X, -0.035), f"{1000 * LI['module_gap_m']:.0f} mm")
+# detail 2: rafter to rear post
+on("S-STRC")
+rect(D2X - 0.075, -0.32, D2X + 0.075, 0.0)
+rx_, ry_ = ca_, sa_
+nxr, nyr = -sa_, ca_
+d_raf = RAF_OFF - 0.115
+pl([(D2X - 0.4 * rx_, -0.4 * ry_), (D2X + 0.4 * rx_, 0.4 * ry_), (D2X + 0.4 * rx_ + d_raf * nxr, 0.4 * ry_ + d_raf * nyr),
+    (D2X - 0.4 * rx_ + d_raf * nxr, -0.4 * ry_ + d_raf * nyr)], closed=True)
+on("E-EQP-THIN")
+pl([(D2X - 0.07, -0.16), (D2X + 0.07, -0.16), (D2X + 0.07, 0.07 * math.tan(beta)), (D2X - 0.07, -0.07 * math.tan(beta))], closed=True)
+on("S-STRC")
+for q in ((D2X, -0.06), (D2X, -0.12)):
+    circ(*q, 0.007)
+for s_ in (-0.045, 0.045):
+    cx_, cy_ = D2X + s_ * rx_ + d_raf / 2 * nxr, s_ * ry_ + d_raf / 2 * nyr
+    circ(cx_, cy_, 0.007)
+    ln((cx_ - 0.012 * rx_, cy_ - 0.012 * ry_ - 0.007), (cx_ + 0.012 * rx_, cy_ + 0.012 * ry_ - 0.007))
+    ln((cx_ - 0.012 * rx_, cy_ - 0.012 * ry_ + 0.007), (cx_ + 0.012 * rx_, cy_ + 0.012 * ry_ + 0.007))
+lead((D2X + 0.3 * rx_ + d_raf * nxr, 0.3 * ry_ + d_raf * nyr), (D2X + 0.45, 0.22), f"RAFTER (SLOPE {TILT:.0f}°)", hd_)
+lead((D2X + 0.045 * rx_ + d_raf / 2 * nxr, 0.045 * ry_ + d_raf / 2 * nyr), (D2X + 0.42, 0.05),
+     "2 x M12 8.8 HDG IN SLOTTED HOLES\\P(±20 mm ALONG THE SLOPE)", hd_)
+lead((D2X + 0.07, -0.1), (D2X + 0.2, -0.08), "BRACKET PLATE, BOLTED TO THE POST WEB:\\P2 x M12 8.8 HDG (HEIGHT ADJUSTMENT ±30 mm)", hd_)
+lead((D2X + 0.075, -0.25), (D2X + 0.15, -0.23), "POST, C-SECTION", hd_)
+# detail 3: post at ground level
+on("S-GRND")
+ln((D3X - 0.45, 0), (D3X + 0.45, 0))
+hatch([pl([(D3X - 0.45, 0), (D3X + 0.45, 0), (D3X + 0.45, -0.22), (D3X - 0.45, -0.22)], closed=True)], "EARTH", scale=0.002)
+on("S-STRC")
+h_p = rect(D3X - 0.075, -0.24, D3X + 0.075, 0.24)
+X("draworder", handles=[h_p], order="front")
+pl([(D3X - 0.1, 0.24), (D3X - 0.03, 0.24), (D3X - 0.01, 0.27), (D3X + 0.01, 0.21), (D3X + 0.03, 0.24), (D3X + 0.1, 0.24)])
+pl([(D3X - 0.1, -0.24), (D3X - 0.03, -0.24), (D3X - 0.01, -0.21), (D3X + 0.01, -0.27), (D3X + 0.03, -0.24), (D3X + 0.1, -0.24)])
+on("E-EQP-THIN")
+hatch([rect(D3X - 0.075, -0.2, D3X + 0.075, 0.2)], "ANSI31", scale=0.004)
+on("E-GRND")
+pl([(D3X + 0.075, 0.12), (D3X + 0.25, 0.12), (D3X + 0.25, -0.15), (D3X + 0.45, -0.15)])
+lead((D3X - 0.075, 0.15), (D3X - 0.17, 0.22), "ZONE ±0.2 m AT GROUND LEVEL:\\PEXTRA COATING (SOIL CLASS)", hd_)
+lead((D3X + 0.2, 0.12), (D3X + 0.2, 0.21), "BONDING: Cu 16 mm² CLAMP\\PTO THE ROW EARTH CONDUCTOR", hd_)
+lead((D3X + 0.075, -0.1), (D3X + 0.1, -0.22), "DRIVEN, NO CONCRETE.\\PPRE-DRILL + GROUT ONLY ON REFUSAL", hd_, wipe=True)
+
+# ================================================================== MODEL: E-002 MV STATION (origin 800, 0)
+EQX = 800.0
+SL = M["station_layout"]
+swd, shd = stns[0]["w"], stns[0]["h"]
+xr0 = EQX - swd / 2
+xr1, xt1 = xr0 + SL["rmu_len_m"], xr0 + SL["rmu_len_m"] + SL["tx_len_m"]
+xl1 = xt1 + SL["lv_len_m"]
+ys0, ys1 = -shd / 2, shd / 2
+xtc = (xr1 + xt1) / 2
+h50 = 0.055
+on("E-EQP")
+rect(xr0, ys0, xl1, ys1)
+rect(xr0 + 0.05, ys0 + 0.05, xl1 - 0.05, ys1 - 0.05)
+for xx in (xr1, xt1):
+    rect(xx - 0.03, ys0 + 0.05, xx + 0.03, ys1 - 0.05)
+on("E-EQP-THIN")
+rmu_p = [("C", "CABLE\\PSWITCH"), ("V", "VCB TO\\PTX")]
+for k, (cd, lab_) in enumerate(rmu_p):
+    xa = xr0 + 0.3 + k * 0.6
+    rect(xa, ys1 - 0.85, xa + 0.6, ys1 - 0.1)
+    mt(xa + 0.3, ys1 - 0.47, lab_, 0.06, 0.55, "MC")
+rect(xtc - 1.1, -0.7, xtc + 1.1, 0.7)
+for sg in (-1, 1):
+    rect(xtc - 1.0, sg * 0.7, xtc + 1.0, sg * 0.95)
+    for k in range(11):
+        ln((xtc - 0.9 + k * 0.18, sg * 0.7), (xtc - 0.9 + k * 0.18, sg * 0.95))
+for k in range(3):
+    circ(xtc - 0.75, -0.3 + k * 0.3, 0.07)
+for k in range(3):
+    circ(xtc + 0.75, -0.3 + k * 0.3, 0.07)
+mt(xtc, 0.0, f"{MVD['tx_kva']} kVA\\PONAN", 0.08, 1.2, "MC")
+lv_p = ["ACB\\PINCOMER", "FEEDERS\\PQ-01..05", "FEEDERS\\PQ-06..09", "AUX, IMD\\PSPD"]
+for k, lab_ in enumerate(lv_p):
+    xa = xt1 + 0.2 + k * 0.6
+    rect(xa, ys1 - 0.9, xa + 0.6, ys1 - 0.1)
+    mt(xa + 0.3, ys1 - 0.5, lab_, 0.05, 0.58, "MC")
+on("E-EQP-HID")
+rect(xtc - 1.4, -1.3, xtc + 1.4, 1.3)
+rect(xr0, ys0 - 1.0, xl1, ys0)
+on("E-CBL")
+pl([(xtc + 0.75, 0.0), (xt1 + 0.5, 0.0), (xt1 + 0.5, ys1 - 0.9)])
+pl([(xr0 + 1.2, ys1 - 0.85), (xr0 + 1.2, 0.0), (xtc - 0.75, 0.0)])
+mvx = xr0 + SL["rmu_off_m"]
+pl([(mvx, ys1 - 0.85), (mvx, ys1 + 1.0)])
+X("solid", points=[[mvx, ys1 + 1.25], [mvx - 0.09, ys1 + 0.95], [mvx + 0.09, ys1 + 0.95]])
+pl([(xl1 + 1.6, -0.8), (xl1 - 0.35, -0.8)])
+X("solid", points=[[xl1 - 0.35, -0.8], [xl1 - 0.1, -0.71], [xl1 - 0.1, -0.89]])
+on("E-EQP-THIN")
+hatch([rect(xl1 - 0.7, -1.5, xl1 - 0.15, -0.2)], "ANSI31", scale=0.02)
+hatch([rect(mvx - 0.25, ys1 - 0.85 - 0.5, mvx + 0.25, ys1 - 0.85)], "ANSI31", scale=0.02)
+for xa_ in (xr0 + 1.6, xtc + 1.2, xl1 - 0.9):
+    rect(xa_ - 0.2, ys0 + 0.15, xa_ + 0.2, ys0 + 0.25)
+# doors, swinging out to the south
+on("E-EQP-THIN")
+for hx, w_, a0, a1, sg in ((xr0 + 0.3, 0.9, 270, 0, 1), (xr1 + 0.25, 1.35, 270, 0, 1), (xt1 - 0.25, 1.35, 180, 270, -1),
+                          (xt1 + 0.3, 1.1, 270, 0, 1), (xl1 - 0.3, 1.1, 180, 270, -1)):
+    ln((hx, ys0), (hx, ys0 - w_))
+    arc(hx, ys0, w_, a0, a1)
+on("G-ANNO")
+style("ENGB")
+for xm, lab_ in (((xr0 + xr1) / 2, "RMU"), (xtc, "TRANSFORMER"), ((xt1 + xl1) / 2, "LV BOARD")):
+    tx(xm, ys0 + 0.45, lab_, 0.09, "BC")
+style("ENG")
+lead((xtc + 1.3, -1.25), (xl1 + 0.5, -2.35), "OIL CONTAINMENT UNDER THE TRANSFORMER,\\P110 % OF THE OIL VOLUME", h50)
+lead((xr0 + 1.2, -0.5), (xr0 - 0.5, -1.4), "MV CABLE RMU -> TRANSFORMER\\P3 x 1 x 50 mm² Cu, 12/20 kV", h50)
+lead((xt1 + 0.5, 0.4), (xl1 + 0.5, 1.6), "LV LINK TRANSFORMER -> ACB\\P(BUSDUCT OR 4 x 3(1x630) Al)", h50)
+lead((mvx, ys1 + 0.7), (xr0 - 0.5, ys1 + 1.0), f"MV CABLE TO MV SWITCHGEAR, IN T2\\P{MVD['mv'][0]['cable']}", h50)
+lead((xl1 - 0.4, -1.2), (xl1 + 0.5, -1.4), "GLAND PLATE: LV CABLES FROM T1,\\P9 CIRCUITS 3(1x500) Al, VIA BASE VOID", h50)
+lead((xl1 - 0.9, ys0 + 0.25), (xl1 + 0.5, ys0 + 0.15), "EARTH BAR IN EACH COMPARTMENT,\\PTIED TO THE RING (FOUNDATION PLAN)", h50)
+lead((xr0 + 0.6, ys0 - 0.6), (xr0 - 0.5, ys0 - 0.25), "KEEP CLEAR 1.0 m: DOOR SWING\\PAND OPERATING SPACE", h50)
+lead((xr0 + 0.4, ys1 - 0.4), (xr0 - 0.5, ys1 - 0.2), "RMU 24 kV, 630 A, 16 kA 1 s\\PSELF-POWERED RELAY", h50)
+X("dimstyle.current", name="D-25")
+on("G-DIM")
+dim((xr0, ys1), (xl1, ys1), (EQX, ys1 + 1.65), f"{swd:.2f}")
+dim((xr0, ys1), (xr1, ys1), ((xr0 + xr1) / 2, ys1 + 0.6), f"{SL['rmu_len_m']:.2f}")
+dim((xr1, ys1), (xt1, ys1), (xtc, ys1 + 0.6), f"{SL['tx_len_m']:.2f}")
+dim((xt1, ys1), (xl1, ys1), ((xt1 + xl1) / 2, ys1 + 0.6), f"{SL['lv_len_m']:.2f}")
+dim((xl1, ys0), (xl1, ys1), (xl1 + 0.3, 0.0), f"{shd:.2f}")
+dim((xr0, ys0), (xr0, ys0 - 1.0), (xr0 - 0.25, ys0 - 0.5), "1.00")
+# south elevation, ground at y = -9
+YE = -9.0
+on("S-GRND")
+ln((xr0 - 0.6, YE), (xl1 + 0.6, YE))
+hatch([pl([(xr0 - 0.6, YE), (xl1 + 0.6, YE), (xl1 + 0.6, YE - 0.15), (xr0 - 0.6, YE - 0.15)], closed=True)], "EARTH", scale=0.012)
+on("E-EQP")
+rect(xr0 - 0.3, YE, xl1 + 0.3, YE + 0.2)
+rect(xr0, YE + 0.2, xl1, YE + 0.4)
+rect(xr0, YE + 0.4, xl1, YE + 2.9)
+rect(xr0 - 0.1, YE + 2.9, xl1 + 0.1, YE + 3.0)
+on("E-EQP-THIN")
+for xa, xb, split in ((xr0 + 0.3, xr0 + 1.2, False), (xr1 + 0.25, xt1 - 0.25, True), (xt1 + 0.3, xl1 - 0.3, True)):
+    rect(xa, YE + 0.5, xb, YE + 2.6)
+    if split:
+        ln(((xa + xb) / 2, YE + 0.5), ((xa + xb) / 2, YE + 2.6))
+hatch([rect(xr1 + 0.4, YE + 0.7, xt1 - 0.4, YE + 1.4)], "ANSI31", scale=0.02)
+hatch([rect(xr1 + 0.4, YE + 1.8, xt1 - 0.4, YE + 2.45)], "ANSI31", scale=0.02)
+for xa_ in (xr0 + 0.75, xtc, (xt1 + xl1) / 2):
+    color("220,40,40")
+    rect(xa_ - 0.2, YE + 1.55, xa_ + 0.2, YE + 1.85)
+    color()
+on("G-ANNO")
+for xm, lab_ in (((xr0 + 0.3 + xr0 + 1.2) / 2, "RMU"), ((xt1 + xl1) / 2, "LV BOARD")):
+    mt(xm, YE + 1.2, lab_, h50, 1.6, "MC")
+mt((xr1 + 0.4 + xtc - 0.2) / 2 - 0.05, YE + 1.6, "LOUVRED DOORS\\P(SAND TRAP)", h50, 1.0, "MC")
+X("dimstyle.current", name="D-25")
+on("G-DIM")
+dim((xl1 + 0.3, YE), (xl1 + 0.3, YE + 3.0), (xl1 + 0.6, YE + 1.5), "3.00")
+dim((xr0 - 0.3, YE), (xr0 - 0.3, YE + 0.2), (xr0 - 0.55, YE + 0.1), "0.20")
+# foundation and earthing plan at 1:100 (origin 830, 0)
+FX = 830.0
+on("E-EQP")
+rect(FX - swd / 2 - 0.3, ys0 - 0.3, FX + swd / 2 + 0.3, ys1 + 0.3)
+on("E-EQP-HID")
+rect(FX - swd / 2, ys0, FX + swd / 2, ys1)
+fxt = FX + (xtc - EQX)
+rect(fxt - 1.4, -1.3, fxt + 1.4, 1.3)
+on("E-EQP-THIN")
+hatch([rect(FX + swd / 2 - 0.9, -1.6, FX + swd / 2 - 0.15, -0.1)], "ANSI31", scale=0.04)
+hatch([rect(FX - swd / 2 + SL["rmu_off_m"] - 0.3, 0.3, FX - swd / 2 + SL["rmu_off_m"] + 0.3, 1.8)], "ANSI31", scale=0.04)
+on("E-GRND")
+rx0_, rx1_, ry0_, ry1_ = FX - swd / 2 - 1.5, FX + swd / 2 + 1.5, ys0 - 1.5, ys1 + 1.5
+rect(rx0_, ry0_, rx1_, ry1_)
+for q in ((rx0_, ry0_), (rx1_, ry0_), (rx1_, ry1_), (rx0_, ry1_)):
+    circ(q[0], q[1], 0.18)
+    ln((q[0] - 0.25, q[1]), (q[0] + 0.25, q[1]))
+    ln((q[0], q[1] - 0.25), (q[0], q[1] + 0.25))
+pl([(FX - 1.0, ry0_), (FX - 1.0, ys0 + 0.2)])
+pl([(FX + 2.5, ry0_), (FX + 2.5, ys0 + 0.2)])
+pl([(rx1_, 0.6), (rx1_ + 3.0, 0.6)])
+pl([(rx0_ + 1.0, ry1_), (rx0_ + 1.0, ry1_ + 2.5)])
+h100 = 0.22
+lead((rx0_ + 2.0, ry0_), (rx0_ + 3.0, ry0_ - 1.2), "EARTH RING, BARE Cu 50 mm², 0.6 m DEEP", h100)
+lead((rx0_, ry0_), (rx0_ + 1.0, ry0_ - 2.4), "4 RODS Ø16 x 2.4 m, Cu-BONDED STEEL, AT THE CORNERS", h100)
+lead((fxt + 1.4, 1.0), (fxt + 2.0, ry1_ + 1.1), "OIL SUMP UNDER THE TRANSFORMER", h100)
+lead((FX - swd / 2 - 0.3, ys1 + 0.1), (FX - swd / 2 + 0.7, ry1_ + 2.1), "CONCRETE PAD, CABLE VOIDS HATCHED", h100)
+lead((rx1_ + 1.5, 0.6), (rx1_ + 0.8, ry1_ + 3.1), "TO THE T1 / T2 EARTH CONDUCTORS", h100)
+X("dimstyle.current", name="D-100")
+on("G-DIM")
+dim((rx0_, ry0_), (FX - swd / 2 - 0.3, ry0_), ((rx0_ + FX - swd / 2) / 2, ry0_ - 0.8), "1.20")
+dim((FX - swd / 2 - 0.3, ys1 + 0.3), (FX + swd / 2 + 0.3, ys1 + 0.3), (FX, ys1 + 0.9), f"{swd + 0.6:.2f}")
+dim((FX + swd / 2 + 0.3, ys0 - 0.3), (FX + swd / 2 + 0.3, ys1 + 0.3), (FX + swd / 2 + 0.9, 0.0), f"{shd + 0.6:.2f}")
+
+
 # ================================================================== title block block (defined at 0,0 then blocked)
 on("TB")
 tb = [rect(20, 10, 831, 584), ln((651, 10), (651, 584))]
@@ -784,14 +1248,22 @@ X("block", name="NORTH", base=[0, 0], handles=na, keep="delete")
 # ================================================================== LAYOUTS
 SHEETS = [
     ("G-001", "COVER SHEET, DRAWING INDEX", "AND DESIGN BASIS", "AS SHOWN"),
+    ("G-002", "ENERGY YIELD REPORT", "LOSS DIAGRAM, MONTHLY, P-VALUES", "NTS"),
     ("C-101", "GENERAL ARRANGEMENT", "PV PLANT LAYOUT", f"{ratio(SC_SITE)}, {ratio(SC_DET)}"),
+    ("C-102", "SETTING-OUT PLAN", "CONTROL POINTS, TABLE COORDINATES", ratio(SC_SITE)),
+    ("C-103", "PILE LAYOUT PLAN", "PILE IDs, SCHEDULE, TYPICAL BAY", f"{ratio(SC_SITE)}, 1:200"),
     ("E-001", "SINGLE LINE DIAGRAM", "20 kV CONNECTION TO PV STRINGS", "NTS"),
+    ("E-002", "MV STATION LAYOUT", "PLAN, ELEVATION, FOUNDATION, EARTHING", "1:25, 1:100"),
+    ("E-003", "TYPICAL DC SCHEMATIC", "STRINGS, PROTECTION, EARTHING", "NTS"),
     ("E-101", "CABLE ROUTING, TRENCHES", "AND EARTHING PLAN", f"{ratio(SC_SITE)}, {ratio(SC_TR)}"),
     ("E-102", "STRING MAP, WEST HALF", "MVS-A: INV-01 TO INV-09", ratio(SC_STR)),
     ("E-103", "STRING MAP, EAST HALF", "MVS-B: INV-10 TO INV-18", ratio(SC_STR)),
     ("E-201", "INVERTER, CABLE AND", "DESIGN CHECK SCHEDULES, BOM", "NTS"),
     ("E-202", "DC STRING CONNECTION", "DIAGRAM, ALL INVERTERS", "NTS"),
+    ("E-401", "CABLE SCHEDULE", "DC, LV, MV AND EARTHING", "NTS"),
+    ("E-501", "LABELLING PLAN", "LABELS, SIGNS AND LOCATIONS", "1:1500"),
     ("S-101", "MOUNTING STRUCTURE", "SECTION, PLAN AND ROW SPACING", f"{ratio(SC_SEC)}, {ratio(SC_PLAN)}"),
+    ("S-102", "MOUNTING TABLE DETAILS", "ELEVATION, SECTION, CONNECTIONS", "1:100, 1:20, 1:5"),
 ]
 SHEET_NO = {s[0]: i for i, s in enumerate(SHEETS)}
 
@@ -942,28 +1414,28 @@ data_rows = [
 grid_table(30, 508, [70, 270], data_rows, h=2.4, row_h=7)
 bold(30, 405, "DRAWING INDEX", 3.5, "TL")
 idx = [["DRAWING NO.", "TITLE", "SCALE", "REV"]] + [[f"{DWG}-{s[0]}", f"{s[1]} {s[2]}", s[3], REV] for s in SHEETS]
-grid_table(30, 398, [55, 200, 45, 15], idx, h=2.3, row_h=6.0)
-bold(30, 331, "WHAT HAS TO BE DESIGNED FOR A 5 MW PLANT - AND WHAT THIS SET COVERS", 3.5, "TL")
+grid_table(30, 398, [55, 200, 45, 15], idx, h=2.0, row_h=4.2)
+bold(30, 316, "WHAT HAS TO BE DESIGNED FOR A 5 MW PLANT - AND WHAT THIS SET COVERS", 3.5, "TL")
 disc = [
     ["DISCIPLINE", "DELIVERABLES", "INPUTS NEEDED", "IN THIS SET", "AUTOMATION"],
-    ["Site & survey", "Topo survey, cadastre, geotech + soil chemistry, hydrology/flood, land allocation (Natural Resources)", "Field survey, boreholes, rainfall", "Assumed", "Field work; import scripted"],
+    ["Site & survey", "Topo survey, cadastre, geotech + soil chemistry, hydrology/flood, land allocation (Natural Resources)", "Field survey, boreholes, rainfall", "Assumed; C-102 grid", "Field work; import scripted"],
     ["Layout & stringing", "Array layout, setbacks, row pitch, roads, fire breaks, inverter blocks, string map", "Boundary, topo, module & inverter data", "C-101, E-102/103, S-101", "Scripted"],
-    ["Energy yield", "Hourly simulation, loss tree, P50/P90, clipping and export limit", "TMY weather, layout, losses", "G-001, E-201", "Scripted (pvlib)"],
-    ["DC electrical", "String sizing, fusing check, DC cables, SPD, isolation", "Datasheets, design temperatures", "E-001, E-201, E-202", "Scripted"],
-    ["AC / MV electrical", "LV cables, transformers, RMU, MV switchgear, aux supply, DC battery", "Blocks, grid voltage, cable data", "E-001, E-101, E-201", "Scripted"],
+    ["Energy yield", "Hourly simulation, loss tree, P50/P90, clipping and export limit", "TMY weather, layout, losses", "G-002", "Scripted (pvlib)"],
+    ["DC electrical", "String sizing, fusing check, DC cables, SPD, isolation", "Datasheets, design temperatures", "E-001, E-003, E-202, E-401", "Scripted"],
+    ["AC / MV electrical", "LV cables, transformers, RMU, MV switchgear, aux supply, DC battery", "Blocks, grid voltage, cable data", "E-001, E-002, E-101, E-401", "Scripted"],
     ["Grid connection", "POC, metering, protection settings, short-circuit / load-flow / PQ study", "Distribution co. network data", "Assumed values", "Scripted study, utility approves"],
-    ["Earthing & lightning", "Earth grid (IEEE 80), bonding, LPS risk (IEC 62305-2), SPD coordination", "Soil resistivity test", "Concept (E-101)", "Scripted after tests"],
-    ["Civil", "Grading, drainage and culverts, roads, fence, trenches, pads, sand-drift protection", "Topo, geotech, hydrology", "Concept (C-101, E-101)", "Scripted + engineer"],
-    ["Structural", "Mounting and piles: Topic 6 wind, Standard 2800 seismic, corrosion", "Geotech, pile tests, wind data", "Concept (S-101)", "Vendor tool + engineer"],
+    ["Earthing & lightning", "Earth grid (IEEE 80), bonding, LPS risk (IEC 62305-2), SPD coordination", "Soil resistivity test", "Concept (E-002, E-401)", "Scripted after tests"],
+    ["Civil", "Grading, drainage and culverts, roads, fence, trenches, pads, sand-drift protection", "Topo, geotech, hydrology", "C-101/102/103 (concept)", "Scripted + engineer"],
+    ["Structural", "Mounting and piles: Topic 6 wind, Standard 2800 seismic, corrosion", "Geotech, pile tests, wind data", "S-101, S-102, C-103", "Vendor tool + engineer"],
     ["Buildings & aux", "Control building, water tanks, lighting, HVAC, aux power", "Owner brief", "Shown, not designed", "Templates"],
     ["SCADA & security", "Plant controller, monitoring, telemetry to distribution co., CCTV, intrusion", "Utility SCADA requirements", "PPC on E-001 only", "Templates + engineer"],
-    ["Documents & permits", "Calc book, specs, BOM, SATBA / Tavanir / DoE, water-use permit, IFC, as-built", "All of the above", "Schedules + BOM", "AI drafts, engineer signs"],
-    ["Commissioning", "IEC 62446-1 test plan and sheets, handover dossier", "As-built data", "Not included", "Forms scripted, tests on site"],
+    ["Documents & permits", "Calc book, specs, BOM, SATBA / Tavanir / DoE, water-use permit, IFC, as-built", "All of the above", "Schedules, BOM, E-401", "AI drafts, engineer signs"],
+    ["Commissioning", "IEC 62446-1 test plan and sheets, handover dossier", "As-built data", "Labels E-501", "Forms scripted, tests on site"],
 ]
-grid_table(30, 324, [40, 250, 105, 50, 75], disc, h=2.1, row_h=6.2)
-bold(30, 229, "MONTHLY ENERGY, P50 YEAR 1 (MWh)", 3.5, "TL")
+grid_table(30, 309, [40, 235, 100, 85, 70], disc, h=2.0, row_h=5.8)
+bold(30, 219, "MONTHLY ENERGY, P50 YEAR 1 (MWh) - DETAIL ON G-002", 3.5, "TL")
 on("P-LEG")
-base_y, bar_w, k_ = 120.0, 17.0, 0.075
+base_y, bar_w, k_ = 120.0, 17.0, 0.065
 ln((30, base_y), (30 + 12 * 24 + 6, base_y))
 for mi, val in enumerate(EN["monthly_mwh"]):
     x0 = 36 + mi * 24
@@ -972,7 +1444,7 @@ for mi, val in enumerate(EN["monthly_mwh"]):
     color()
     tx(x0 + bar_w / 2, base_y + val * k_ + 2, f"{val:,.0f}", 2.0, "BC")
     tx(x0 + bar_w / 2, base_y - 3, "JFMAMJJASOND"[mi], 2.4, "TC")
-mt(340, 222, f"ANNUAL P50: {EN['p50_mwh']:,} MWh\\PP90 (1 YEAR, σ {EN['sigma']:.0%}): {EN['p90_mwh']:,} MWh\\P"
+mt(340, 214, f"ANNUAL P50: {EN['p50_mwh']:,} MWh\\PP90 (1 YEAR, σ {EN['sigma']:.0%}): {EN['p90_mwh']:,} MWh\\P"
    f"SPECIFIC YIELD: {EN['specific_yield']:,} kWh/kWp\\PPR: {EN['pr']:.1%} INCL. REAR GAIN, {EN['pr_excl_bifacial']:.1%} WITHOUT\\P"
    f"CLIPPING: EXPORT LIMIT {EN['export_clipping_mwh']} MWh, INVERTERS {EN['inverter_clipping_mwh']} MWh\\P"
    f"ROW SHADING {EN['near_shading_loss']:.1%}, REAR GAIN +{EN['bifacial_gain']:.1%} (INFINITE-SHEDS VIEW FACTORS)\\P"
@@ -1587,6 +2059,734 @@ notes_column(575, "ROW SPACING CALCULATION",
              f"Chosen pitch = {PITCH} m (cleaning aisle {G['aisle_m']} m >= {LI['cleaning_aisle_min_m']} m)\\P"
              f"GCR = L / pitch = {G['gcr']}", h=2.4)
 
+# ---- C-102: setting-out plan
+SITE_FRZ_D = ["E-PV-MODL", "G-DIM", "G-DETAIL"] + FRZ_COMMON + FRZ_CIVIL + FRZ_DETAIL_ONLY
+grey_t = {"E-PV-TABL": "175,175,175", "E-PV-BLK": "200,200,200", "C-ROAD-HATCH": "235,235,235", "E-INV": "120,120,120"}
+new_sheet("C-102")
+vport((25, 254), (646, 580), SC_SITE, site_ctr, freeze=SITE_FRZ_D + ["E-PV-BLK"], thaw=["C-SETOUT", "C-SETOUT-TXT"], colors=grey_t)
+on("P-NOTE")
+bold(30, 252, "SETTING-OUT PLAN", 3.5, "TL")
+tx(100, 252, sc(SC_SITE), 2.5, "TL")
+scalebar(135, 248.5, SC_SITE, 25, 4)
+X("insert", name="NORTH", at=[628, 560], scale=1.0)
+bold(30, 241, "TABLE SETTING-OUT POINTS: SW CORNER OF EACH TABLE (LOCAL GRID, m)", 3.0, "TL")
+so_rows = sorted(tables, key=lambda t: (t["side"], t["row"], t["x"]))
+per_col = 54
+for g in range(math.ceil(len(so_rows) / per_col)):
+    chunk = so_rows[g * per_col:(g + 1) * per_col]
+    rows = [["TABLE", "E", "N", "INV"]] + [[t["tag"], f"{t['x']:.3f}", f"{t['y']:.3f}", f"{t['inv']:02d}"] for t in chunk]
+    grid_table(25 + g * 71, 234, [17, 19, 19, 14], rows, h=1.75, row_h=3.95, just=["L", "R", "R", "C"])
+bold(318, 241, "KEY POINTS (LOCAL GRID, m)", 3.0, "TL")
+kp_rows = [["POINT", "DESCRIPTION", "E", "N"]] + [[nm, d_, f"{x_:.2f}", f"{y_:.2f}"] for nm, d_, x_, y_ in KEYP]
+grid_table(318, 234, [16, 128, 21, 21], kp_rows, h=1.75, row_h=4.3, just=["L", "L", "R", "R"])
+notes_ = (f"TABLE CORNERS FROM THE SW CORNER (E0, N0):\\P"
+          f"SE = (E0 + {TL:.3f}, N0)\\PNE = (E0 + {TL:.3f}, N0 + {TD:.3f})\\PNW = (E0, N0 + {TD:.3f})\\P"
+          f"ALL TABLES FACE DUE SOUTH; LONG SIDES ALONG THE LOCAL E AXIS.\\P\\P"
+          f"PILES OF A TABLE, FRAME k = 1..{F_N} FROM THE WEST:\\P"
+          f"E = E0 + {F_OV:.3f} + (k - 1) x {F_SP:.3f}\\P"
+          f"N = N0 + {PILE_DY['F']:.3f} (FRONT)  /  N0 + {PILE_DY['R']:.3f} (REAR)\\P"
+          f"PILE IDs AND THE PILE SCHEDULE: C-103.")
+mt(510, 234, notes_, 2.0, 132)
+SO_LEG = [("C-SETOUT", "cp", "SURVEY CONTROL POINT CP1-CP4"), ("C-SETOUT", "cross", "TABLE SETTING-OUT POINT (SW CORNER)"),
+          ("C-SETOUT", "circle", "KEY POINT (TABLE OF KEY POINTS)"), ("C-PROP", "line", "SITE BOUNDARY"),
+          ("E-PV-TABL", "rect", "PV TABLE (GREYED)", "175,175,175")]
+on("P-LEG")
+bold(655, 575, "LEGEND", 3.0, "TL")
+yy = 566
+for lay, kind, lab_, *col_ in SO_LEG:
+    on(lay)
+    if col_:
+        color(col_[0])
+    if kind == "cp":
+        circ(667, yy, 2.0)
+        pl([(667, yy + 1.6), (665.6, yy - 0.8), (668.4, yy - 0.8)], closed=True)
+    elif kind == "cross":
+        ln((665, yy), (669, yy))
+        ln((667, yy - 2), (667, yy + 2))
+    elif kind == "circle":
+        circ(667, yy, 1.1)
+    elif kind == "line":
+        ln((657, yy), (677, yy))
+    else:
+        rect(657, yy - 2, 677, yy + 2)
+    color()
+    on("P-LEG")
+    tx(682, yy, lab_, 2.2, "ML")
+    yy -= 7
+notes_column(yy - 3, "SETTING-OUT NOTES",
+             "1. LOCAL GRID: ORIGIN AT BOUNDARY POINT P1, +N = GRID NORTH (TAKEN AS TRUE NORTH). THE SURVEYOR TIES "
+             "CP1-CP4 TO UTM ZONE 40N (STATIC GNSS, 2 h PER POINT) AND ISSUES THE TRANSFORMATION BEFORE ANY SETTING-OUT.\\P"
+             "2. TOLERANCES: TABLE CORNERS ±20 mm IN PLAN; PILES ±25 mm IN PLAN, ±20 mm IN LEVEL, PLUMB WITHIN 1 %; "
+             "ROW STRAIGHTNESS ±10 mm OVER ONE TABLE.\\P"
+             "3. NO LEVELS ON THIS SHEET: GRADING AND PILE-TOP LEVELS FOLLOW THE TOPOGRAPHIC SURVEY. KEEP THE TABLE PLANE "
+             "FLAT; TAKE GROUND UNDULATION IN THE PILE EMBEDMENT, NOT IN THE TILT.\\P"
+             "4. CHECK EVERY ROW FROM TWO CONTROL POINTS BEFORE PILING. RECORD AS-BUILT PILE POSITIONS AGAINST THE PILE IDs (C-103).\\P"
+             f"5. EVERY TABLE AND PILE COORDINATE IS ALSO IN {DWG}-setting-out.csv AND {DWG}-piles.csv, WRITTEN BY THE SAME BUILD.")
+
+# ---- C-103: pile layout plan
+new_sheet("C-103")
+vport((25, 300), (646, 580), SC_SITE, site_ctr, freeze=SITE_FRZ_D + ["E-PV-TXT"], thaw=["S-PILE"], colors=grey_t)
+on("P-NOTE")
+bold(30, 298, f"PILE LAYOUT - {SUM['piles']:,} PILES", 3.5, "TL")
+tx(100, 298, sc(SC_SITE), 2.5, "TL")
+scalebar(135, 294.5, SC_SITE, 25, 4)
+X("insert", name="NORTH", at=[628, 560], scale=1.0)
+SC_BAY = 5.0
+vport((25, 45), (420, 278), SC_BAY, (px0 + 34.5, py0 + 16.5),
+      freeze=SITE_FRZ_D + ["E-PV-TXT", "G-ANNO", "G-GRID", "C-PROP"], thaw=["S-PILE", "S-PILE-TXT", "S-PILE-DIM"],
+      colors={"E-PV-TABL": "150,150,150", "E-PV-MODL": "215,215,215", "E-PV-BLK": "200,200,200"},
+      title=(f"TYPICAL BAY - {t0['tag']}, {t0n['tag']}, {t0r['tag']} (PILE IDs)", sc(SC_BAY)), bar=(5, 4), frame=True)
+on("P-NOTE")
+bold(430, 290, "PILES PER INVERTER BLOCK", 3.0, "TL")
+pr_rows = [["BLOCK", "TABLES", "FRONT", "REAR", "TOTAL"]]
+for i in invs:
+    own = [p_ for p_ in piles if p_["inv"] == i["tag"]]
+    pr_rows.append([i["tag"], str(i["tables"]), str(sum(p_["type"] == "F" for p_ in own)), str(sum(p_["type"] == "R" for p_ in own)), str(len(own))])
+pr_rows.append(["TOTAL", str(SUM["n_tables"]), str(sum(p_["type"] == "F" for p_ in piles)), str(sum(p_["type"] == "R" for p_ in piles)), fmt(len(piles))])
+grid_table(430, 284, [24, 22, 22, 22, 24], pr_rows, h=1.9, row_h=4.4, just=["L", "R", "R", "R", "R"], bold_last=True)
+bold(552, 290, "PILE TYPES", 3.0, "TL")
+pt_rows = [["TYPE", "ABOVE GL", "EMBED", "LENGTH", "QTY"]] + [
+    [fr, f"{POST_TOP[fr]:.2f}", f"{emb:.2f}*", f"{POST_TOP[fr] + emb:.2f}", fmt(sum(p_['type'] == fr for p_ in piles))] for fr in ("F", "R")]
+grid_table(552, 284, [14, 20, 18, 20, 20], pt_rows, h=1.9, row_h=5.0, just=["L", "R", "R", "R", "R"])
+mt(552, 266, "F = FRONT (SOUTH) POST, R = REAR POST.\\PABOVE GL: FINISHED GROUND TO THE\\PRAFTER SEAT (S-102), IN m.\\P"
+   f"*EMBEDMENT {emb:.1f} m IS A PLACEHOLDER\\PUNTIL THE PILE TESTS.\\P\\P"
+   "PILE ID = TABLE TAG - FRAME - F/R\\PE.G. W03-04-2R: WEST HALF, ROW 03,\\PTABLE 04, FRAME 2 FROM THE WEST,\\PREAR POST.", 2.0, 92)
+mt(430, 188, f"SETTING OUT (C-102): FROM THE TABLE SW CORNER (E0, N0), PILE k (1..{F_N}) IS AT "
+   f"E = E0 + {F_OV:.3f} + (k-1) x {F_SP:.3f};  N = N0 + {PILE_DY['F']:.3f} (F) OR N0 + {PILE_DY['R']:.3f} (R).\\P"
+   f"ALL {len(piles):,} PILE COORDINATES: {DWG}-piles.csv.", 2.1, 212)
+on("P-LEG")
+bold(655, 575, "LEGEND", 3.0, "TL")
+on("S-PILE")
+hatch([circ(667, 566, 0.9)], "SOLID")
+on("P-LEG")
+tx(682, 566, "PILE (DRIVEN STEEL POST)", 2.2, "ML")
+on("E-PV-TABL")
+color("150,150,150")
+rect(657, 557, 677, 561)
+color()
+on("P-LEG")
+tx(682, 559, "PV TABLE (GREYED)", 2.2, "ML")
+notes_column(548, "PILING NOTES",
+             "1. DRIVEN STEEL PILES, NO CONCRETE. WHERE CEMENTED GRAVEL STOPS THE DRIVING ABOVE 80 % OF THE EMBEDMENT, "
+             "PRE-DRILL A SMALLER HOLE AND REDRIVE, OR GROUT; RECORD EVERY CASE AGAINST THE PILE ID.\\P"
+             "2. TEST PILES BEFORE PRODUCTION: PULL-OUT AND LATERAL LOAD TESTS ON AT LEAST 3 PILES PER SOIL ZONE "
+             "FROM THE GEOTECHNICAL REPORT. THE TESTS SET THE EMBEDMENT AND THE PILE SECTION.\\P"
+             "3. LOADS: NATIONAL BUILDING REGULATIONS TOPIC 6 WIND (YAZD BASIC SPEED, EXPOSURE), TILTED-ARRAY PRESSURE "
+             "COEFFICIENTS FROM WIND-TUNNEL DATA, EDGE ROWS CHECKED SEPARATELY; STANDARD 2800 SEISMIC.\\P"
+             "4. CORROSION: HOT-DIP GALVANIZED TO THE SOIL CORROSIVITY CLASS FROM THE SOIL CHEMISTRY; EXTRA COATING "
+             "AT GROUND LEVEL (S-102, DETAIL 3).\\P"
+             "5. TOLERANCES ±25 mm PLAN, ±20 mm LEVEL, PLUMB WITHIN 1 %. LEVELS FROM THE TOPOGRAPHIC SURVEY.\\P"
+             "6. SCOUR: GRAVEL AROUND THE PILES IN THE DRAINAGE PATHS, TO THE HYDROLOGY STUDY.")
+
+# ---- E-002: MV station layout
+new_sheet("E-002")
+SC_EQ = 40.0
+vport((25, 255), (646, 580), SC_EQ, (EQX + 0.3, 0.05),
+      title=(f"EQUIPMENT PLAN - {stns[0]['tag']} (WEST OF THE ROAD; {stns[1]['tag']} IS ITS MIRROR IMAGE)", sc(SC_EQ)), bar=(0.5, 4))
+X("insert", name="NORTH", at=[628, 560], scale=1.0)
+vport((25, 85), (470, 232), SC_EQ, (EQX + 0.3, YE + 1.35), title=("SOUTH ELEVATION", sc(SC_EQ)), bar=(0.5, 4))
+vport((480, 85), (646, 232), 10.0, (FX + 0.5, 0.3), title=("FOUNDATION AND EARTHING PLAN", sc(10.0)), bar=(2, 3), frame=True)
+on("P-NOTE")
+bold(655, 575, "EQUIPMENT", 3.0, "TL")
+eq_rows = [["ITEM", "DESCRIPTION"],
+           ["TRANSFORMER", f"{MVD['tx_kva']} kVA ONAN 20/0.8 kV {MVD['tx_vector'].split(' ')[0]}, uk {MVD['tx_uk'] * 100:.0f} %"],
+           ["", "ALTITUDE 1,300 m, AMBIENT 45 °C (IEC 60076-2)"],
+           ["RMU", f"24 kV 630 A {MVD['mv_swg_ka']} kA 1 s: CABLE SWITCH + VCB"],
+           ["", "SELF-POWERED RELAY 50/51, 50N/51N; TX TEMP TRIP"],
+           ["LV BOARD", f"800 V IT, {MVD['lv_busbar_a']} A, {MVD['lv_board_ka']} kA / {MVD['lv_board_peak_ka']} kA PEAK"],
+           ["", f"ACB INCOMER + {max(MVD['n_inv_per_station'].values())} MCCB {INV['lv_breaker_frame_a']} A, Ir {INV['lv_breaker_ir_a']} A"],
+           ["", "SPD TYPE 1+2, IMD (IT SYSTEM), METERING"],
+           ["SKID AUX", f"{MVD['skid_aux_kva']} kVA 800/400 V: LIGHTS, FANS, HEATERS"],
+           ["ENCLOSURE", "STEEL, IP54, C4 COATING, SAND-TRAP LOUVRES"],
+           ["PAD", f"CONCRETE {swd + 0.6:.1f} x {shd + 0.6:.1f} m, OIL SUMP, CABLE VOIDS"],
+           ["EARTHING", "Cu 50 mm² RING + 4 RODS, BARS PER ROOM"]]
+yb_ = grid_table(655, 569, [30, 142], eq_rows, h=1.85, row_h=5.0)
+notes_column(yb_ - 5, "NOTES",
+             "1. LAYOUT FROM THE DESIGN MODEL: RMU AT THE OUTER END, LV BOARD AT THE ROAD END NEXT TO THE LV TRENCH T1, "
+             f"SO THE {max(MVD['n_inv_per_station'].values())} LV CIRCUITS ARE AS SHORT AS POSSIBLE. THE MV CABLE LEAVES THE RMU END TO THE NORTH (E-101).\\P"
+             "2. OPERATING SPACE IN FRONT OF EVERY DOOR, MIN. 1.0 m, KEPT FREE OF CABLE PITS AND KERBS (IEC 61936-1).\\P"
+             "3. TRANSFORMER: OIL SUMP FOR 110 % OF THE OIL, FLAME TRAP TO THE SUMP. NO OTHER EQUIPMENT WITHIN 3 m OF THE "
+             "TRANSFORMER DOORS EXCEPT THE SKID ITSELF.\\P"
+             "4. EARTHING: FINAL RING AND ROD DESIGN AFTER THE SOIL RESISTIVITY TEST AND THE IEEE 80 STEP AND TOUCH CHECK.\\P"
+             "5. SIGNS AND LABELS: E-501 (L05-L09, L11).\\P"
+             "6. SKID MAKER'S TYPE-TESTED DESIGN (IEC 62271-202) GOVERNS; THIS SHEET FIXES THE INTERFACES: "
+             "CABLE ENTRIES, PAD, EARTHING AND ACCESS.", h=2.0)
+
+# ---- E-003: typical DC schematic, INV-01
+new_sheet("E-003")
+inv1 = invs[0]
+own1 = sorted([s_ for s_ in STRS if s_["inv"] == inv1["tag"]], key=lambda s_: (s_["mppt"], s_["input"]))
+on("E-SLD-TXT")
+bold(335, 577, f"TYPICAL DC SCHEMATIC - {inv1['tag']} (MVS-{inv1['station']}), {len(own1)} STRINGS OF {MPS} MODULES, "
+     f"{inv1['strings'] * SZ['string_kwp']:.2f} kWp", 4.0, "MC")
+MW_, MP_ = 3.4, 4.3
+XM0 = 54.0
+for n_, s_ in enumerate(own1):
+    m_, q_ = s_["mppt"] - 1, s_["input"] - 1
+    y = 556 - m_ * 21.5 - q_ * 9.0
+    on("E-SLD-TXT")
+    bold(30, y + 0.8, s_["id"], 1.8, "ML")
+    tx(30, y - 2.6, f"{s_['table']} {'LOW' if q_ == 0 else 'UP'}", 1.6, "ML")
+    on("E-SLD-THIN")
+    for k in range(MPS):
+        xa = XM0 + k * MP_
+        rect(xa, y - 1.7, xa + MW_, y + 1.7)
+        ln((xa, y - 1.7), (xa + MW_, y + 1.7))
+        if k:
+            ln((xa - MP_ + MW_, y), (xa, y))
+    xe2 = XM0 + (MPS - 1) * MP_ + MW_
+    on("E-SLD")
+    ln((xe2, y), (178, y))
+    pl([(XM0, y), (XM0 - 2.5, y), (XM0 - 2.5, y - 3.3), (178, y - 3.3)])
+    for yy_ in (y, y - 3.3):
+        pl([(178, yy_ + 0.9), (179.6, yy_), (178, yy_ - 0.9)])
+        pl([(180.4, yy_ + 0.9), (182, yy_), (180.4, yy_ - 0.9)])
+        ln((182, yy_), (250, yy_))
+    on("E-SLD-TXT")
+    tx(186, y + 0.5, f"+  {s_['run_m']:.0f} m", 1.6, "BL")
+    tx(186, y - 2.8, "-", 1.6, "BL")
+INVX0, INVX1, INVY0, INVY1 = 250.0, 432.0, 292.0, 566.0
+on("E-SLD")
+rect(INVX0, INVY0, INVX1, INVY1)
+on("E-SLD-TXT")
+bold(INVX1 - 2, INVY1 - 3, f"{inv1['tag']}: {INV_KW} kW, {INV['v_dc_max_v']} V DC, {INV['n_mppt']} MPPT x {INV['inputs_per_mppt']}", 2.4, "TR")
+for m_ in range(INV["n_mppt"]):
+    yA = 556 - m_ * 21.5
+    yp, yn = yA - 4.5, yA - 7.75
+    on("E-SLD")
+    ln((256, yA), (256, yA - 9.0))
+    ln((260, yA - 3.3), (260, yA - 12.3))
+    for q in ((256, yA), (256, yA - 9.0), (260, yA - 3.3), (260, yA - 12.3)):
+        hatch([circ(q[0], q[1], 0.5)], "SOLID")
+    ln((250, yA), (256, yA))
+    ln((250, yA - 9.0), (256, yA - 9.0))
+    ln((250, yA - 3.3), (260, yA - 3.3))
+    ln((250, yA - 12.3), (260, yA - 12.3))
+    ln((256, yp), (270, yp))
+    ln((260, yn), (270, yn))
+    for yy_ in (yp, yn):
+        ln((270, yy_), (275.5, yy_ + 1.8))
+        ln((276.5, yy_), (284, yy_))
+    on("E-SLD-COM")
+    ln((272.5, yp + 0.8), (272.5, yn + 0.8))
+    on("E-SLD-THIN")
+    rect(284, yA - 10.5, 302, yA - 1.8)
+    on("E-SLD-TXT")
+    tx(293, yA - 6.1, f"MPPT {m_ + 1:02d}", 1.7, "MC")
+    on("E-SLD")
+    ln((302, yp), (316, yp))
+    ln((302, yn), (320, yn))
+    hatch([circ(316, yp, 0.5)], "SOLID")
+    hatch([circ(320, yn, 0.5)], "SOLID")
+y_top_bus, y_bot_bus = 556 - 4.5, 556 - 11 * 21.5 - 7.75
+on("E-SLD")
+pl([(316, y_top_bus), (316, y_bot_bus)], width=0.6)
+pl([(320, y_top_bus - 3.25), (320, y_bot_bus)], width=0.6)
+on("E-SLD-TXT")
+tx(318, y_top_bus + 2, "DC LINK", 1.8, "BC")
+YB_ = 430.0
+on("E-SLD")
+ln((316, YB_ + 5), (335, YB_ + 5))
+ln((320, YB_ - 5), (335, YB_ - 5))
+inv_sym(352, YB_, w=34, h=24)
+on("E-SLD-TXT")
+tx(352, YB_ - 15, "DC/AC BRIDGE", 1.8, "TC")
+on("E-SLD")
+ln((369, YB_), (378, YB_))
+rect(378, YB_ - 5, 394, YB_ + 5)
+on("E-SLD-TXT")
+tx(386, YB_, "LCL", 1.8, "MC")
+tx(386, YB_ - 7, "FILTER", 1.6, "TC")
+on("E-SLD")
+ln((394, YB_), (400, YB_))
+for xr_ in (400, 408):
+    ln((xr_, YB_), (xr_ + 5.5, YB_ + 2.2))
+    ln((xr_ + 6, YB_), (xr_ + 8, YB_))
+on("E-SLD-TXT")
+mt(408, YB_ + 12, "GRID RELAY, 2 IN SERIES\\P(ANTI-ISLANDING, IEC 62116)", 1.6, 30, "BC")
+on("E-SLD")
+ln((416, YB_), (INVX1, YB_))
+sa(422, YB_, d=1)
+on("E-SLD-TXT")
+tx(432, YB_ - 11, "AC SPD T2", 1.6, "TL")
+on("E-SLD")
+ln((INVX1, YB_), (530, YB_))
+for k in range(3):
+    ln((470 + k * 1.6, YB_ - 1.5), (472 + k * 1.6, YB_ + 1.5))
+cl1 = cab_lv[inv1["tag"]]
+on("E-SLD-TXT")
+tx(440, YB_ + 2.5, f"{cl1['cable']}", 1.8, "BL")
+tx(440, YB_ - 3.0, f"L = {cl1['length_m']} m, Ib {cl1['i_a']} A, VD {cl1['vd_pct']} % (E-401)", 1.8, "TL")
+cb(533, YB_)
+on("E-SLD-TXT")
+tx(533, YB_ - 6, f"Q-01 MCCB {INV['lv_breaker_frame_a']} A FRAME", 1.7, "TC")
+tx(533, YB_ - 9.5, f"Ir {INV['lv_breaker_ir_a']} A, Icu {INV['lv_breaker_icu_ka']} kA @ 800 V", 1.7, "TC")
+on("E-SLD")
+ln((536, YB_), (570, YB_))
+pl([(570, YB_ - 40), (570, YB_ + 40)], width=0.8)
+on("E-SLD-TXT")
+mt(573, YB_ + 40, f"MVS-{inv1['station']} LV BOARD\\P800 V, IT SYSTEM\\P(E-001, E-002)", 2.0, 45, "TL")
+on("E-SLD-THIN")
+rect(332, 330, 426, 352)
+on("E-SLD-TXT")
+mt(379, 341, "INSULATION MONITORING (Riso) BEFORE EVERY START,\\PRESIDUAL CURRENT MONITOR (IEC 62109-2):\\PALARM / DISCONNECT", 1.7, 90, "MC")
+on("E-SLD-THIN")
+rect(332, 360, 426, 380)
+on("E-SLD-TXT")
+mt(379, 370, "TYPE 2 DC SPD ON EVERY MPPT INPUT (+/PE, -/PE),\\PDC SWITCH IEC 60947-3 PER MPPT GROUP\\P(DRAWN PER MPPT FOR CLARITY)", 1.7, 90, "MC")
+on("E-SLD")
+ln((340, INVY0), (340, INVY0 - 6))
+earth(340, INVY0 - 6)
+on("E-SLD-TXT")
+tx(343, INVY0 - 3, "PE TERMINAL -> STRUCTURE, Cu 16 mm²", 1.7, "ML")
+# earthing and bonding diagram
+on("E-SLD-TXT")
+bold(30, 280, "EARTHING AND BONDING (IEC 60364-7-712, IEC 62548-1)", 3.0, "TL")
+EB = {"MOD": (30, 236, 112, 262, "MODULE FRAMES\\PBONDED BY SERRATED\\PCLAMPS (S-102 DET. 1)"),
+      "TAB": (132, 236, 214, 262, "TABLE STRUCTURE\\PTABLE TO TABLE\\PCu 16 mm² JUMPERS"),
+      "ROW": (234, 236, 330, 262, "ROW EARTH CONDUCTOR\\PBARE Cu 35 mm²\\P+ PILES AS ELECTRODES"),
+      "INV": (132, 180, 214, 206, "INVERTER PE TERMINAL\\P(ENCLOSURE, SPDs)"),
+      "TRE": (234, 180, 330, 206, "TRENCH EARTH CONDUCTOR\\PBARE Cu 50 mm²\\PIN T1 AND T2"),
+      "MET": (234, 124, 330, 150, "MAIN EARTH TERMINAL\\PMVS-A: RING + 4 RODS\\P(E-002)")}
+for k_eb, (x0_, y0_, x1_, y1_, t_) in EB.items():
+    box_txt(x0_, y0_, x1_, y1_, t_, h=1.9)
+on("E-SLD")
+for a_, b_ in (((112, 249), (132, 249)), ((214, 249), (234, 249)), ((282, 236), (282, 206)), ((282, 180), (282, 150)), ((173, 206), (173, 236))):
+    ln(a_, b_)
+on("E-SLD-TXT")
+tx(175, 221, "Cu 16 mm²", 1.7, "ML")
+tx(284, 221, "AT BOTH ROW ENDS", 1.7, "ML")
+tx(284, 165, "VIA T1 TO THE STATION", 1.7, "ML")
+mt(30, 165, "DC SIDE FLOATING (NO FUNCTIONAL EARTH OF + OR -);\\PINSULATION MONITORED BY THE INVERTER.\\P"
+   "THE ARRAY STRUCTURE IS BONDED FOR TOUCH\\PVOLTAGE AND LIGHTNING CURRENT, NOT FOR\\PDC CURRENT.", 1.9, 95)
+# values
+bold(350, 280, "STRING AND MPPT VALUES (FROM THE DESIGN MODEL)", 3.0, "TL")
+voc_stc = MPS * MOD["voc_v"]
+val_rows = [["QUANTITY", "VALUE", "LIMIT / CHECK"],
+            ["String Voc at STC", f"{voc_stc:.1f} V", ""],
+            [f"String Voc at {SZ['t_min_c']:.0f} °C (design low)", f"{SZ['voc_cold_v']} V", f"<= {INV['v_dc_max_v']} V INVERTER, {MOD['max_system_v']} V MODULE"],
+            ["String Vmp at STC", f"{SZ['vmp_stc_v']} V", ""],
+            [f"String Vmp at {SZ['t_cell_hot_c']:.0f} °C cell", f"{SZ['vmp_hot_v']} V", f">= {INV['v_mppt_full_min_v']} V MPPT FULL-POWER RANGE"],
+            [f"String Vmp at {SZ['t_min_c']:.0f} °C", f"{SZ['vmp_cold_v']} V", f"<= {INV['v_mppt_full_max_v']} V MPPT FULL-POWER RANGE"],
+            ["Isc STC / at BNPI (bifacial)", f"{MOD['isc_a']} / {SZ['isc_bnpi_a']} A", "BNPI: 1,000 W/m² FRONT + 135 W/m² REAR"],
+            ["Design current 1.25 x Isc(BNPI)", f"{SZ['isc_design_a']} A", "CABLE Iz, SWITCH AND SPD RATINGS"],
+            ["MPPT operating current 2 x Imp", f"{2 * MOD['imp_a']:.1f} A", f"<= {INV['i_mppt_max_a']:.0f} A (PEAK {EN['i_mppt_peak_a']} A, LOSS {EN['mppt_limit_loss_pct']} %)"],
+            ["MPPT short-circuit 2 x 1.25 x Isc", f"{2 * SZ['isc_design_a']:.1f} A", f"<= {INV['isc_mppt_max_a']:.0f} A"],
+            ["Reverse current (Np-1) x 1.25 x Isc", f"{SZ['reverse_current_a']} A", f"<= {MOD['max_series_fuse_a']} A MODULE FUSE RATING: NO FUSES"],
+            ["Inverter DC / DC-AC ratio", f"{KWP_INV:.2f} kWp / {KWP_INV / INV_KW:.2f}", ""]]
+grid_table(350, 273, [86, 44, 120], val_rows, h=1.85, row_h=5.2, just=["L", "R", "L"])
+on("P-LEG")
+bold(655, 575, "LEGEND", 3.0, "TL")
+LX, yy = 666, 563
+on("E-SLD-THIN"); rect(LX - 1.7, yy - 1.7, LX + 1.7, yy + 1.7); ln((LX - 1.7, yy - 1.7), (LX + 1.7, yy + 1.7))
+on("P-LEG"); tx(682, yy, f"PV MODULE {MOD['pmax_w']} W (ONE OF {MPS} IN SERIES)", 2.1, "ML"); yy -= 9
+on("E-SLD"); pl([(LX - 2, yy + 0.9), (LX - 0.4, yy), (LX - 2, yy - 0.9)]); pl([(LX + 0.4, yy + 0.9), (LX + 2, yy), (LX + 0.4, yy - 0.9)])
+on("P-LEG"); tx(682, yy, "DC CONNECTOR PAIR, SAME MAKER AND TYPE", 2.1, "ML"); yy -= 9
+on("E-SLD"); ln((LX - 4, yy), (LX - 2.5, yy)); ln((LX - 2.5, yy), (LX + 2.5, yy + 1.8)); ln((LX + 3, yy), (LX + 4, yy))
+on("P-LEG"); tx(682, yy, "DC SWITCH, 2-POLE", 2.1, "ML"); yy -= 9
+on("E-SLD-THIN"); rect(LX - 5, yy - 2.5, LX + 5, yy + 2.5)
+on("P-LEG"); tx(682, yy, "MPPT INPUT STAGE", 2.1, "ML"); yy -= 9
+cb(LX, yy); on("P-LEG"); tx(682, yy, "CIRCUIT BREAKER (MCCB)", 2.1, "ML"); yy -= 11
+earth(LX, yy + 1); on("P-LEG"); tx(682, yy, "EARTH", 2.1, "ML"); yy -= 8
+notes_column(yy - 2, "NOTES",
+             f"1. STRING ID ii.mm.s = INVERTER, MPPT, INPUT (1 = LOWER MODULE ROW). RUN = ONE-WAY CABLE LENGTH; "
+             f"ALL INVERTERS: E-202 AND E-401.\\P"
+             f"2. DC CABLE {M['cables']['dc_cable']} (EN 50618), + AND - IN THE SAME ROUTE (LEAPFROG), NO LOOPS.\\P"
+             "3. CONNECTORS: ONLY MATED PAIRS OF ONE MAKER AND TYPE (IEC 62852); NO CROSS-MATING.\\P"
+             "4. NO STRING FUSES: TWO STRINGS PER MPPT AND THE REVERSE CURRENT IS BELOW THE MODULE FUSE RATING "
+             "(IEC 62548-1 §6.5).\\P"
+             "5. TESTS BEFORE CONNECTING EACH STRING: POLARITY, Voc, Isc AND INSULATION RESISTANCE (IEC 62446-1).\\P"
+             "6. THE OTHER 17 INVERTERS ARE WIRED THE SAME WAY; THEIR STRING TABLES ARE ON E-202.", h=2.0)
+
+# ---- E-401: cable schedule
+new_sheet("E-401")
+on("P-NOTE")
+bold(30, 578, f"DC STRING CABLES - {M['cables']['dc_cable']}, {len(STRS)} CIRCUITS (+ AND -)", 3.2, "TL")
+dc_sorted = sorted(STRS, key=lambda s_: (s_["inv"], s_["mppt"], s_["input"]))
+cable_csv = [["cable", "kind", "from", "to", "type", "length_m", "conductor_m"]]
+for s_ in dc_sorted:
+    cable_csv.append([f"DC-{s_['id']}", "DC string", s_["table"], f"{s_['inv']} MPPT {s_['mppt']:02d} input {s_['input']}",
+                      M["cables"]["dc_cable"], s_["run_m"], round(2 * s_["run_m"], 1)])
+per_g = 72
+for g in range(math.ceil(len(dc_sorted) / per_g)):
+    chunk = dc_sorted[g * per_g:(g + 1) * per_g]
+    rows = [["CABLE", "FROM", "TO", "L m", "2L m"]] + [
+        [f"DC-{s_['id']}", s_["table"], f"{s_['inv']} {s_['mppt']:02d}.{s_['input']}", f"{s_['run_m']:.1f}", f"{2 * s_['run_m']:.1f}"] for s_ in chunk]
+    grid_table(25 + g * 88, 571, [20, 15, 27, 11, 13], rows, h=1.65, row_h=4.25, just=["L", "L", "L", "R", "R"])
+bold(560, 578, "DC TOTALS", 3.2, "TL")
+dct_rows = [["INVERTER", "STRINGS", "2L m"]]
+for i in invs:
+    own = [s_ for s_ in STRS if s_["inv"] == i["tag"]]
+    dct_rows.append([i["tag"], str(len(own)), fmt(sum(2 * s_["run_m"] for s_ in own))])
+dct_rows.append(["TOTAL", str(len(STRS)), fmt(sum(2 * s_["run_m"] for s_ in STRS))])
+grid_table(560, 571, [28, 22, 34], dct_rows, h=1.75, row_h=4.25, just=["L", "R", "R"], bold_last=True)
+bold(30, 252, "LV AC CABLES - XLPE 0.6/1 kV, ONE CIRCUIT PER INVERTER", 3.2, "TL")
+lv_rows = [["CABLE", "FROM", "TO", "TYPE", "L m", "Ib A", "Ir A", "Iz A", "VD %", "n"]]
+for k, c_ in enumerate(M["cables"]["lv"]):
+    lv_rows.append([f"LV-{k + 1:02d}", c_["from"], c_["to"].replace(" LV board", " LV BOARD"), c_["cable"].replace(" trefoil", ""),
+                    str(c_["length_m"]), f"{c_['i_a']:.0f}", str(c_["ir_a"]), str(c_["iz_a"]), f"{c_['vd_pct']:.2f}", str(c_["n_group"])])
+    cable_csv.append([f"LV-{k + 1:02d}", "LV AC", c_["from"], c_["to"], c_["cable"], c_["length_m"], c_["length_m"]])
+lv_rows.append(["TOTAL", "", "", "", fmt(sum(c_["length_m"] for c_ in M["cables"]["lv"])), "", "", "", "", ""])
+yb_ = grid_table(25, 245, [15, 15, 28, 46, 12, 11, 11, 11, 12, 8], lv_rows, h=1.75, row_h=4.25,
+                 just=["L", "L", "L", "L", "R", "R", "R", "R", "R", "R"], bold_last=True)
+bold(30, yb_ - 5, "MV CABLES - Al XLPE 12/20(24) kV", 3.2, "TL")
+mv_rows = [["CABLE", "FROM", "TO", "TYPE", "L m", "I A"]]
+for k, c_ in enumerate(MVD["mv"]):
+    mv_rows.append([f"MV-{k + 1:02d}", c_["from"], c_["to"], c_["cable"], str(c_["length_m"]), str(c_["i_a"])])
+    cable_csv.append([f"MV-{k + 1:02d}", "MV", c_["from"], c_["to"], c_["cable"], c_["length_m"], c_["length_m"]])
+grid_table(25, yb_ - 11, [15, 36, 30, 76, 12, 12], mv_rows, h=1.75, row_h=4.25, just=["L", "L", "L", "L", "R", "R"])
+bold(228, 252, "EARTHING CONDUCTORS (CONCEPT)", 3.2, "TL")
+earth_rows_ = [
+    ("E-01", "BARE Cu 50 mm²", "IN EVERY LV TRENCH T1 (ALSO PE OF THE IT SYSTEM)", round(earth_lv_m), "m"),
+    ("E-02", "BARE Cu 50 mm²", "IN THE MV TRENCH T2 AND THE POC RISER TRENCH", round(earth_mv_m), "m"),
+    ("E-03", "BARE Cu 50 mm²", f"RINGS AROUND {len(stns)} MV STATIONS, 1.5 m FROM THE PAD", round(ring_st_m), "m"),
+    ("E-04", "BARE Cu 50 mm²", "RING AROUND THE MV SWITCHGEAR & CONTROL BUILDING", round(ring_bl_m), "m"),
+    ("E-05", "BARE Cu 35 mm²", f"ROW EARTH CONDUCTORS, {len(rows_xy)} ROWS, CLAMPED TO THE PILES", round(row_cond_m), "m"),
+    ("E-06", "Cu 16 mm² G/Y", f"TABLE-TO-TABLE JUMPERS, {n_jumpers} x 2.0 m", 2 * n_jumpers, "m"),
+    ("E-07", "Cu 16 mm² G/Y", f"INVERTER PE TO STRUCTURE, {len(invs)} x 3.0 m", 3 * len(invs), "m"),
+    ("E-08", "ROD Ø16 x 2.4 m", "Cu-BONDED STEEL, 4 PER STATION + 4 AT THE BUILDING", 4 * (len(stns) + 1), "pcs")]
+er_rows = [["ID", "CONDUCTOR", "USE", "QTY", "UNIT"]] + [[a, b, c_, fmt(d), e] for a, b, c_, d, e in earth_rows_]
+for a, b, c_, d, e in earth_rows_:
+    cable_csv.append([a, "earthing", "", "", f"{b}: {c_}", d, d])
+yb2 = grid_table(228, 245, [13, 30, 112, 16, 10], er_rows, h=1.75, row_h=4.25, just=["L", "L", "L", "R", "L"])
+bold(228, yb2 - 5, "TOTALS BY CABLE TYPE", 3.2, "TL")
+lv_by = {}
+for c_ in M["cables"]["lv"]:
+    lv_by[c_["cable"].replace(" trefoil", "")] = lv_by.get(c_["cable"].replace(" trefoil", ""), 0) + c_["length_m"]
+tot_rows = [["TYPE", "QTY", "UNIT"], [M["cables"]["dc_cable"], fmt(M["cables"]["dc_total_m"]), "m single core"]]
+tot_rows += [[k, fmt(v), "m circuit"] for k, v in lv_by.items()]
+tot_rows += [[MVD["mv"][0]["cable"], fmt(sum(c_["length_m"] for c_ in MVD["mv"])), "m circuit"],
+             ["Bare Cu 50 mm²", fmt(round(earth_lv_m + earth_mv_m + ring_st_m + ring_bl_m)), "m"],
+             ["Bare Cu 35 mm²", fmt(round(row_cond_m)), "m"], ["Cu 16 mm² G/Y", fmt(2 * n_jumpers + 3 * len(invs)), "m"]]
+grid_table(228, yb2 - 11, [118, 26, 37], tot_rows, h=1.75, row_h=4.25, just=["L", "R", "L"])
+on("P-NOTE")
+bold(655, 575, "CABLE TYPES", 3.0, "TL")
+ct_rows = [["CODE", "TYPE", "STANDARD"], ["DC", "H1Z2Z2-K 1x6 mm² Cu, 1.5 kV DC", "EN 50618"],
+           ["LV", "Al XLPE 0.6/1 kV, 1-CORE TREFOIL", "IEC 60502-1"], ["MV", "Al XLPE 12/20(24) kV, Cu SCREEN", "IEC 60502-2"],
+           ["E", "BARE / G-Y Cu EARTH CONDUCTOR", "IEC 62561-2"]]
+yb3 = grid_table(655, 569, [14, 108, 50], ct_rows, h=1.85, row_h=5.0)
+notes_column(yb3 - 5, "NOTES",
+             "1. CABLE ID = TYPE + CIRCUIT: DC-ii.mm.s IS THE STRING ii.mm.s (E-202); THE + AND - CORES CARRY THE SAME ID "
+             "WITH + OR - (LABEL L01, E-501).\\P"
+             "2. L = ONE-WAY ROUTE LENGTH MEASURED BY THE DESIGN MODEL ON THE DRAWN ROUTE, INCLUDING 4 m (DC) OR 10 m "
+             "(LV, MV) FOR RISERS AND TERMINATIONS. ORDER WITH 3 % EXTRA.\\P"
+             "3. Ib = INVERTER MAX. AC CURRENT; Ir = MCCB SETTING; Iz = RATING AFTER SOIL TEMPERATURE, THERMAL "
+             "RESISTIVITY AND GROUPING (n CIRCUITS IN THE TRENCH); VD AT Ib, pf 0.95.\\P"
+             "4. EARTHING QUANTITIES ARE A CONCEPT: FINAL AFTER THE SOIL RESISTIVITY TEST AND IEEE 80 STUDY.\\P"
+             f"5. THE SCHEDULE IS ALSO WRITTEN TO {DWG}-cables.csv BY THE SAME BUILD.", h=2.0)
+
+# ---- E-501: labelling plan
+new_sheet("E-501")
+n_markers = len(marker_pts)
+YEL, RED, WHT, GRN = "255,205,0", "215,30,35", "255,255,255", "0,125,60"
+LBL_SET = [
+    ("L01", "STRING CABLE MARKER", [f"{own1[2]['id']} +"], WHT, "0,0,0", None, "UV-STABLE SLEEVE 30 x 10 mm, PRINTED",
+     "Each DC core, both ends: + and - with the string ID", "EVERY DC STRING CABLE, AT THE MODULE END AND THE INVERTER", len(STRS) * 4, "PRINTED PVC SLEEVE", "IEC 62446-1"),
+    ("L02", "TABLE ID PLATE", [f"{own1[2]['table']}   {inv1['tag']}   MPPT {own1[2]['mppt']:02d}"], WHT, "0,0,0", None,
+     "Al PLATE 120 x 40 mm, ENGRAVED, ON THE EAST POST",
+     "Table tag, inverter and MPPT", "EAST REAR POST OF EVERY TABLE", SUM["n_tables"], "ENGRAVED Al 120 x 40", "-"),
+    ("L03", "INVERTER ID", [inv1["tag"], f"-> MVS-{inv1['station']}  FEEDER Q-01"], WHT, "0,0,0", None, "ENGRAVED 150 x 60 mm",
+     "Inverter tag and its LV feeder", "FRONT OF EVERY INVERTER", len(invs), "ENGRAVED 150 x 60", "-"),
+    ("L04", "PV DC WARNING", ["WARNING: PV DC", f"LIVE IN DAYLIGHT - UP TO {INV['v_dc_max_v']} V DC"], YEL, "0,0,0", None,
+     "ISO 7010 W012 + TEXT, 150 x 75 mm",
+     f"Warning: PV DC, live in daylight, up to {INV['v_dc_max_v']} V DC; isolate AC and DC before work",
+     "EVERY INVERTER, DC SIDE", len(invs), "UV PVC 150 x 75, YELLOW", "IEC 60364-7-712 §514"),
+    ("L05", "DUAL SUPPLY", ["DUAL SUPPLY", "ISOLATE INVERTER AND LV FEEDER"], YEL, "0,0,0", None, "150 x 75 mm",
+     "Dual supply: isolate the inverter and the LV board feeder before work",
+     "INVERTER AC TERMINALS AND EVERY LV FEEDER", 2 * len(invs), "UV PVC 150 x 75, YELLOW", "IEC 60364-7-712"),
+    ("L06", "LV FEEDER", ["Q-01 -> INV-01", f"{cl1['cable'].split('kV ')[-1].replace(' trefoil', '')} Al  {cl1['length_m']} m"], WHT, "0,0,0", None,
+     "ENGRAVED 100 x 30 mm",
+     "Feeder, inverter, cable size and length", "EVERY MCCB ON THE LV BOARDS", len(invs), "ENGRAVED 100 x 30", "-"),
+    ("L07", "HV DANGER", ["20,000 V", "KEEP OUT"], WHT, "0,0,0", (RED, "DANGER"), "ISO 7010 W012, 300 x 200 mm",
+     "Danger 20,000 V, keep out", "4 FACES OF EACH SKID, BUILDING DOORS, TAP POLE", 4 * len(stns) + 3, "Al 300 x 200", "IEC 61936-1"),
+    ("L08", "TRANSFORMER ID", [f"MVS-A  {MVD['tx_kva']} kVA", f"20 / 0.8 kV  {MVD['tx_vector'].split(' ')[0]}"], WHT, "0,0,0", None,
+     "ENGRAVED 200 x 80 mm",
+     "Station, rating, ratio, vector group", "TRANSFORMER COMPARTMENT DOOR", len(stns), "ENGRAVED 200 x 80", "IEC 60076-1"),
+    ("L09", "MV FEEDER", ["FEEDER A", "-> MVS-A RMU"], WHT, "0,0,0", None, "ENGRAVED 120 x 40 mm",
+     "Feeder ID at both ends", "MV SWITCHGEAR PANELS AND EACH RMU", 2 * len(stns) + 1, "ENGRAVED 120 x 40", "-"),
+    ("L10", "CABLE ROUTE MARKER", ["CABLE BELOW", "LV / MV 20 kV"], YEL, "0,0,0", None, "POST 1.0 m, PLATE 200 x 100 mm",
+     "Cable below: LV or MV 20 kV", f"EVERY 50 m ALONG T1 / T2 AND AT EVERY BEND ({n_markers} POINTS)", n_markers, "STEEL POST + PLATE", "-"),
+    ("L11", "MAIN EARTH TERMINAL", ["MAIN EARTH TERMINAL", "DO NOT DISCONNECT"], GRN, "255,255,255", None, "ENGRAVED 120 x 40 mm",
+     "Main earth terminal, do not disconnect", "EARTH BAR OF EACH SKID AND THE BUILDING", len(stns) + 1, "ENGRAVED 120 x 40, GREEN", "-"),
+    ("L12", "FENCE DANGER", ["ELECTRICITY", "NO ENTRY"], WHT, "0,0,0", (RED, "DANGER"), "400 x 300 mm",
+     "Danger electricity, no entry", f"FENCE, EVERY 50 m ({n_fence_signs} SIGNS)", n_fence_signs, "Al 400 x 300", "-"),
+    ("L13", "SITE ENTRANCE BOARD", ["KAVIR 5 MW SOLAR PLANT", "EMERGENCY CONTACT, SITE MAP"], WHT, "0,0,0", ("0,85,160", "PV PLANT"),
+     "1200 x 800 mm",
+     "Plant name, owner, emergency phone, site map, shutdown procedure", "MAIN GATE", 1, "Al 1200 x 800", "-"),
+    ("L14", "POC AND METERING", ["POINT OF CONNECTION", "DISTRIBUTION CO. METERING"], WHT, "0,0,0", None, "ENGRAVED 300 x 100 mm",
+     "Point of connection and metering, distribution company access", "METERING ROOM DOOR, POC PANEL", 2, "ENGRAVED 300 x 100", "-"),
+    ("L15", "SHUTDOWN PROCEDURE", ["EMERGENCY SHUTDOWN", "1 PPC STOP  2 Q1 OPEN"], YEL, "0,0,0", None, "A3 FRAMED",
+     "Emergency shutdown sequence and isolation points", "CONTROL ROOM AND EACH SKID", len(stns) + 1, "A3, FRAMED", "-"),
+]
+for n_, (lid, name, lines, bg, fg, band, cap, *_rest) in enumerate(LBL_SET):
+    c_, r_ = n_ % 5, n_ // 5
+    x0_, y0_ = 27 + c_ * 124, 576 - r_ * 54
+    on("P-NOTE")
+    bold(x0_, y0_, f"{lid}  {name}", 2.3, "TL")
+    on("P-LEG")
+    ax0, ay0, ax1, ay1 = x0_, y0_ - 33, x0_ + 112, y0_ - 6
+    color(bg)
+    hatch([rect(ax0, ay0, ax1, ay1)], "SOLID")
+    color()
+    rect(ax0, ay0, ax1, ay1)
+    top_ = ay1
+    if band:
+        color(band[0])
+        hatch([rect(ax0, ay1 - 8, ax1, ay1)], "SOLID")
+        color("255,255,255")
+        bold((ax0 + ax1) / 2, ay1 - 4, band[1], 4.0, "MC")
+        color()
+        top_ = ay1 - 8
+    nl = len(lines)
+    for k, s_ in enumerate(lines):
+        yy_ = top_ - (top_ - ay0) * (k + 1) / (nl + 1)
+        color(fg)
+        if k == 0:
+            bold((ax0 + ax1) / 2, yy_, s_, 3.4, "MC")
+        else:
+            tx((ax0 + ax1) / 2, yy_, s_, 2.6, "MC")
+        color()
+    on("P-NOTE")
+    tx(x0_, y0_ - 36, cap, 1.8, "TL")
+vport((25, 222), (385, 410), 1 / 1.5, (site_ctr[0] + 4, site_ctr[1] - 14),
+      freeze=SITE_FRZ_D + ["E-PV-MODL", "E-PV-TXT", "G-ANNO", "G-GRID", "C-PROP"], thaw=["G-LABEL"],
+      colors={"E-PV-TABL": "190,190,190", "E-PV-BLK": "215,215,215", "C-ROAD-HATCH": "238,238,238", "E-INV": "150,150,150"},
+      title=("WHERE THE LABELS GO", sc(1 / 1.5)), bar=(50, 2), frame=True)
+X("insert", name="NORTH", at=[372, 395], scale=0.7)
+on("P-NOTE")
+bold(395, 405, "KEY PLAN SYMBOLS", 3.0, "TL")
+yy = 395
+for sym, lab_ in (("tri", "INVERTER: L01, L03, L04, L05 (L02 ON EVERY TABLE)"), ("sq", "MV STATION: L05-L09, L11, L15"),
+                  ("dia", "CONTROL BUILDING: L07, L09, L11, L14, L15"), ("flag", "MAIN GATE: L13"),
+                  ("dot", f"FENCE SIGN L12, EVERY 50 m ({n_fence_signs})"), ("box", f"CABLE ROUTE MARKER L10 ({n_markers})")):
+    on("G-LABEL")
+    if sym == "tri":
+        hatch([pl([(402, yy + 1.8), (400.3, yy - 1.0), (403.7, yy - 1.0)], closed=True)], "SOLID")
+    elif sym == "sq":
+        rect(398.5, yy - 2, 405.5, yy + 2)
+    elif sym == "dia":
+        pl([(398, yy), (402, yy + 2.2), (406, yy), (402, yy - 2.2)], closed=True)
+    elif sym == "flag":
+        pl([(400, yy - 2), (400, yy + 2.5), (404, yy + 1.2), (400, yy)])
+    elif sym == "dot":
+        hatch([circ(402, yy, 0.9)], "SOLID")
+    else:
+        rect(401.4, yy - 0.6, 402.6, yy + 0.6)
+    on("P-NOTE")
+    tx(410, yy, lab_, 2.1, "ML")
+    yy -= 7
+mt(395, yy - 4, "LABEL MATERIALS: UV-STABLE FOR 25 YEARS IN DESERT SUN (ISO 4892-2), LEGIBLE AT 1 m; "
+   "ENGRAVED OR PRINTED, NEVER HANDWRITTEN. FIX WITH STAINLESS RIVETS OR CABLE TIES; NO ADHESIVE ON HOT STEEL.\\P"
+   "WORDING SHOWN IN ENGLISH; EVERY SIGN CARRIES THE SAME TEXT IN PERSIAN ABOVE IT.", 2.0, 245)
+bold(30, 200, "LABEL SCHEDULE", 3.2, "TL")
+ls_rows = [["ID", "LABEL", "TEXT", "LOCATION", "QTY", "MATERIAL / SIZE", "REF."]] + [
+    [r[0], r[1], r[7], r[8], fmt(r[9]), r[10], r[11]] for r in LBL_SET]
+ls_rows.append(["", "TOTAL", "", "", fmt(sum(r[9] for r in LBL_SET)), "", ""])
+grid_table(27, 194, [12, 44, 192, 168, 18, 64, 116], ls_rows, h=1.85, row_h=5.0, just=["L", "L", "L", "L", "R", "L", "L"], bold_last=True)
+notes_column(575, "NOTES",
+             "1. LABEL TEXTS COME FROM THE DESIGN MODEL: STRING IDs (E-202), TABLE TAGS (E-102/103), FEEDERS AND CABLE "
+             "LENGTHS (E-401). RE-ISSUE THE LABEL LIST WITH EVERY MODEL REVISION.\\P"
+             "2. IEC 60364-7-712 AND IEC 62446-1: PV DC WARNING AND DUAL-SUPPLY LABELS AT EVERY POINT WHERE BOTH "
+             "SOURCES CAN BE PRESENT; STRING CABLES LABELLED AT BOTH ENDS.\\P"
+             "3. HV DANGER SIGNS ON EVERY ACCESSIBLE FACE OF EQUIPMENT ABOVE 1 kV (IEC 61936-1) AND ON THE FENCE.\\P"
+             "4. THE COMMISSIONING CHECKLIST (IEC 62446-1) VERIFIES EVERY LABEL IN THIS SCHEDULE.\\P"
+             "5. QUANTITIES COUNTED FROM THE MODEL: FENCE LENGTH, TRENCH ROUTES AND BENDS, TABLES, STRINGS.")
+
+# ---- G-002: energy yield report
+new_sheet("G-002")
+IRR, TREE = EN["irradiation_kwh_m2"], EN["loss_tree"]
+B200, B450, B600, RLOSS = "157,200,247", "37,125,224", "23,87,172", "236,70,71"
+RAMP = ["204,227,253", "157,200,247", "106,171,241", "51,140,237", "35,112,205", "23,87,172", "14,61,126"]
+on("P-NOTE")
+bold(30, 578, f"ENERGY YIELD - YEAR 1: P50 {EN['p50_mwh']:,} MWh, {EN['specific_yield']:,} kWh/kWp, PR {EN['pr']:.1%}", 4.0, "TL")
+BX0, BW = 152.0, 148.0
+
+
+def wf(y, label, v, prev, vmax, unit, strong=False):
+    on("P-LEG")
+    (bold if strong else tx)(30, y, label, 2.0, "ML")
+    if prev is None:
+        color(B600 if strong else B200)
+        hatch([rect(BX0, y - 2.2, BX0 + BW * v / vmax, y + 2.2)], "SOLID")
+    else:
+        lo, hi = min(v, prev), max(v, prev)
+        color(B200)
+        if lo > 0:
+            hatch([rect(BX0, y - 2.2, BX0 + BW * lo / vmax, y + 2.2)], "SOLID")
+        color(RLOSS if v < prev else B450)
+        if hi - lo > 1e-9:
+            hatch([rect(BX0 + BW * lo / vmax, y - 2.2, BX0 + BW * hi / vmax, y + 2.2)], "SOLID")
+    color()
+    (bold if strong else tx)(BX0 + BW + 3, y, f"{v:,.0f} {unit}" if unit != "kWh/m²" else f"{v:,.1f}", 1.9, "ML")
+    if prev:
+        tx(370, y, f"{(v / prev - 1) * 100:+.2f} %", 1.9, "MR")
+
+
+bold(30, 569, "IRRADIATION ON THE MODULES, kWh/m² PER YEAR", 2.8, "TL")
+y = 561.0
+irr_rows = [("Global horizontal (TMY)", IRR["ghi"], None), ("Plane of array, open field", IRR["poa_open"], IRR["ghi"]),
+            ("Front, after row shading", IRR["front_eff"], IRR["poa_open"]), ("Front + rear (bifacial)", IRR["poa_eff"], IRR["front_eff"])]
+vmax_i = max(r[1] for r in irr_rows)
+for lab_, v, prev in irr_rows:
+    wf(y, lab_, v, prev, vmax_i, "kWh/m²")
+    y -= 6.6
+bold(30, y - 2, "ENERGY, MWh PER YEAR (EACH STEP AFTER THE ONE ABOVE)", 2.8, "TL")
+y -= 10
+vmax_e = max(v for _, v in TREE)
+prev = None
+for lab_, v in TREE:
+    wf(y, lab_, v, prev, vmax_e, "MWh", strong=prev is None)
+    prev = v
+    y -= 6.6
+wf(y, "ENERGY TO THE GRID, P50 YEAR 1", EN["p50_mwh"], None, vmax_e, "MWh", strong=True)
+y_wf_bot = y - 4
+on("P-LEG")
+ln((BX0, 565), (BX0, y_wf_bot))
+lx_ = 30
+for lab_, col_ in (("REMAINING", B200), ("GAIN", B450), ("LOSS", RLOSS), ("TOTAL", B600)):
+    color(col_)
+    hatch([rect(lx_, y_wf_bot - 6, lx_ + 6, y_wf_bot - 2.5)], "SOLID")
+    color()
+    tx(lx_ + 8, y_wf_bot - 4.25, lab_, 1.9, "ML")
+    lx_ += 40
+bold(390, 569, "MONTHLY RESULTS (P50)", 2.8, "TL")
+mrows = [["MONTH", "GHI kWh/m²", "POA kWh/m²", "T AMB °C", "E MWh", "kWh/kWp", "PR %"]]
+MN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+for k, mo_ in enumerate(EN["months"]):
+    mrows.append([MN[k], f"{mo_['ghi']:.1f}", f"{mo_['poa']:.1f}", f"{mo_['tamb']:.1f}", f"{mo_['e_mwh']:,.1f}", f"{mo_['yield']:.1f}", f"{mo_['pr'] * 100:.1f}"])
+mrows.append(["YEAR", f"{sum(m_['ghi'] for m_ in EN['months']):,.1f}", f"{sum(m_['poa'] for m_ in EN['months']):,.1f}",
+              f"{sum(m_['tamb'] for m_ in EN['months']) / 12:.1f}", f"{sum(m_['e_mwh'] for m_ in EN['months']):,.1f}",
+              f"{sum(m_['yield'] for m_ in EN['months']):,.1f}", f"{EN['pr'] * 100:.1f}"])
+grid_table(390, 562, [22, 36, 36, 30, 36, 34, 26], mrows, h=1.9, row_h=5.2, just=["L", "R", "R", "R", "R", "R", "R"], bold_last=True)
+bold(390, 480, "MONTHLY ENERGY TO THE GRID, MWh (P50)", 2.8, "TL")
+base_m, kk = 398.0, 62.0 / max(m_["e_mwh"] for m_ in EN["months"])
+on("P-LEG")
+ln((392, base_m), (644, base_m))
+for k, mo_ in enumerate(EN["months"]):
+    x0_ = 396 + k * 20.8
+    color(B450)
+    hatch([rect(x0_, base_m, x0_ + 14, base_m + mo_["e_mwh"] * kk)], "SOLID")
+    color()
+    tx(x0_ + 7, base_m + mo_["e_mwh"] * kk + 1.5, f"{mo_['e_mwh']:,.0f}", 1.8, "BC")
+    tx(x0_ + 7, base_m - 2, MN[k], 1.8, "TC")
+bold(30, y_wf_bot - 14, "MEAN EXPORT BY MONTH AND HOUR, MW (IRAN STANDARD TIME, UTC+3:30)", 2.8, "TL")
+HX0, HCW, HCH = 52.0, 12.4, 8.4
+hy0 = y_wf_bot - 26
+on("P-LEG")
+for h_ in range(24):
+    tx(HX0 + (h_ + 0.5) * HCW, hy0 + 2.5, f"{h_:02d}", 1.7, "BC")
+EDGES = [0.5, 1.5, 2.5, 3.5, 4.25, 4.75, 99]
+for k, row_ in enumerate(EN["heat_mw"]):
+    yy_ = hy0 - (k + 1) * HCH
+    tx(HX0 - 2, yy_ + HCH / 2, MN[k], 1.8, "MR")
+    for h_, v in enumerate(row_):
+        x0_ = HX0 + h_ * HCW
+        if v < 0.005:
+            on("P-LEG")
+            color("225,225,225")
+            rect(x0_ + 0.4, yy_ + 0.4, x0_ + HCW - 0.4, yy_ + HCH - 0.4)
+            color()
+            continue
+        bi = next(j for j, e_ in enumerate(EDGES) if v <= e_)
+        color(RAMP[bi])
+        hatch([rect(x0_ + 0.4, yy_ + 0.4, x0_ + HCW - 0.4, yy_ + HCH - 0.4)], "SOLID")
+        color("255,255,255" if bi >= 4 else "25,25,25")
+        tx(x0_ + HCW / 2, yy_ + HCH / 2, f"{v:.2f}", 1.6, "MC")
+        color()
+hy_b = hy0 - 12 * HCH - 6
+lbl_bins = ["0-0.5", "0.5-1.5", "1.5-2.5", "2.5-3.5", "3.5-4.25", "4.25-4.75", "4.75-5.0"]
+for j, lab_ in enumerate(lbl_bins):
+    color(RAMP[j])
+    hatch([rect(HX0 + j * 40, hy_b - 2, HX0 + j * 40 + 8, hy_b + 2)], "SOLID")
+    color()
+    tx(HX0 + j * 40 + 10, hy_b, f"{lab_} MW", 1.8, "ML")
+bold(390, 385, "PROBABILITY OF EXCEEDANCE, YEAR 1", 2.8, "TL")
+sig = EN["sigma"]
+pv_rows = [["LEVEL", "MWh", "kWh/kWp"]]
+for lab_, z_ in (("P50", 0.0), ("P75", 0.674), ("P90", 1.282), ("P99", 2.326)):
+    e_ = EN["p50_mwh"] * (1 - z_ * sig)
+    pv_rows.append([lab_, f"{e_:,.0f}", f"{e_ * 1e3 / SUM['p_dc_kwp']:,.0f}"])
+grid_table(390, 378, [20, 30, 30], pv_rows, h=1.9, row_h=5.2, just=["L", "R", "R"])
+bold(490, 385, f"LIFETIME P50 (-{EN['degradation_pct_yr']} %/YEAR AFTER YEAR 1)", 2.8, "TL")
+dg = EN["degradation_pct_yr"] / 100
+lt_rows = [["YEAR", "MWh", "kWh/kWp"]]
+for yr in (1, 5, 10, 15, 20, 25):
+    e_ = EN["p50_mwh"] * (1 - dg * (yr - 1))
+    lt_rows.append([str(yr), f"{e_:,.0f}", f"{e_ * 1e3 / SUM['p_dc_kwp']:,.0f}"])
+tot25 = sum(EN["p50_mwh"] * (1 - dg * (yr - 1)) for yr in range(1, 26))
+lt_rows.append(["1-25", f"{tot25:,.0f}", ""])
+grid_table(490, 378, [20, 34, 30], lt_rows, h=1.9, row_h=5.2, just=["L", "R", "R"], bold_last=True)
+bold(30, hy_b - 8, "WHAT EACH STEP IS BASED ON", 2.8, "TL")
+basis = {"Nominal at STC, open-field POA": f"{SUM['p_dc_kwp']:,.0f} kWp x POA {IRR['poa_open']:,.0f} kWh/m² (Hay-Davies, albedo {EN['albedo']})",
+         "Row shading and sky masking": "pvlib infinite sheds + half-cell 2P electrical effect (computed)",
+         "Rear-side gain (bifacial)": f"bifaciality {MOD['bifaciality']}, rear mismatch {EN['rear_mismatch']:.0%} (computed)",
+         "Module temperature": f"PVsyst model Uc 29, hourly TMY, γ {MOD['gamma_pmax_pct']} %/°C (computed)",
+         "Incidence angle (IAM)": "assumed; replace with the module IAM table",
+         "Spectral": "assumed", "Low irradiance": "assumed; module low-light data",
+         "Soiling": "assumed, monthly cleaning; measure on site",
+         "Module mismatch": "assumed", "DC wiring": f"design limit; worst string {M['cables']['dc_vd_max_pct']} % VD",
+         "LID / LeTID": "TOPCon year 1, assumed", "MPPT current limit": f"hourly, {INV['i_mppt_max_a']:.0f} A per MPPT (computed)",
+         "Inverter efficiency": f"Euro efficiency {INV['eff_euro'] * 100:.1f} %, pvwatts curve",
+         "Inverter clipping (AC rating)": f"{SUM['n_inverters']} x {INV_KW} kW (computed)",
+         "LV AC cables": "from the LV cable schedule, load factor 0.5 (computed)",
+         "MV transformer": "assumed, no-load + load losses",
+         "Auxiliaries and night losses": "assumed", "Availability": "assumed"}
+bs_rows = [["STEP", "BASIS"]] + [[k_, v_] for k_, v_ in basis.items()] + [[TREE[-2][0], "hourly cap at the POC (computed)"]]
+grid_table(30, hy_b - 14, [62, 194], bs_rows, h=1.65, row_h=4.15)
+cf_ = EN["p50_mwh"] / (SUM["export_mw"] * 87.6)
+mt(390, 325, f"KEY FIGURES\\PINSTALLED {SUM['p_dc_mwp']:.3f} MWp DC / {SUM['p_ac_mw']:.1f} MW INVERTERS / {SUM['export_mw']:.1f} MW EXPORT\\P"
+   f"P50 YEAR 1: {EN['p50_mwh']:,} MWh;  P90: {EN['p90_mwh']:,} MWh\\P"
+   f"SPECIFIC YIELD {EN['specific_yield']:,} kWh/kWp; PR {EN['pr']:.1%} ({EN['pr_excl_bifacial']:.1%} WITHOUT THE REAR SIDE)\\P"
+   f"CAPACITY FACTOR AT THE {SUM['export_mw']:.0f} MW EXPORT LIMIT: {cf_:.1f} %\\P"
+   f"ENERGY LOST TO CLIPPING: INVERTERS {EN['inverter_clipping_mwh']} MWh, EXPORT LIMIT {EN['export_clipping_mwh']} MWh "
+   f"({(EN['inverter_clipping_mwh'] + EN['export_clipping_mwh']) / EN['p50_mwh']:.1%} OF P50)", 2.2, 250)
+notes_column(575, "METHOD",
+             f"1. HOURLY SIMULATION OVER THE TMY ({M['climate']['tmy_source']}) WITH pvlib: SUN POSITION AT TMY TIME "
+             f"+ {M['climate']['tmy_shift_min']} min, HAY-DAVIES TRANSPOSITION, INFINITE-SHEDS VIEW FACTORS FOR ROW SHADING "
+             f"AND REAR IRRADIANCE (GCR {G['gcr']}, PITCH {PITCH} m), PVsyst THERMAL MODEL, PVWATTS DC AND INVERTER MODELS.\\P"
+             "2. THE LOSS DIAGRAM IS THE SAME CALCULATION, READ OUT AFTER EACH STEP; THE LAST BAR IS THE P50 IN THE TITLE BLOCK OF "
+             "EVERY SHEET'S DATA.\\P"
+             f"3. P-VALUES: ONE-YEAR, NORMAL DISTRIBUTION, COMBINED UNCERTAINTY σ = {sig:.0%} (RESOURCE, MODEL, LOSSES); "
+             "A BANK CASE NEEDS A SITE-ADAPTED RESOURCE STUDY AND A SEPARATE 10-YEAR σ.\\P"
+             f"4. DEGRADATION {EN['degradation_pct_yr']} %/YEAR LINEAR AFTER YEAR 1 IS AN ASSUMPTION: USE THE PURCHASED MODULE'S WARRANTY.\\P"
+             "5. MONTHS ARE TMY MONTHS (UTC); THE HEAT MAP USES IRAN STANDARD TIME. THE FLAT TOP AT ABOUT 4.95 MW IS THE "
+             f"{SUM['export_mw']:.0f} MW EXPORT LIMIT AFTER AVAILABILITY.\\P"
+             "6. ASSUMED LOSSES (TABLE) ARE TO BE REPLACED WITH MEASURED OR DATASHEET VALUES BEFORE FINANCIAL CLOSE.", h=2.0)
+
+# ---- S-102: mounting table details
+new_sheet("S-102")
+vport((25, 468), (646, 580), 10.0, (EX0 + TL / 2 + 0.6, 0.9),
+      title=(f"FRONT ELEVATION, LOOKING NORTH - ONE TABLE ({2 * MPS} MODULES, {F_N} FRAMES)", sc(10.0)), bar=(2, 5))
+vport((25, 92), (420, 440), 50.0, (SX + 3.0, 0.35), title=("SECTION THROUGH A FRAME (LOOKING WEST)", sc(50.0)), bar=(0.25, 4), frame=True)
+for (p1_, p2_, cx_, ttl) in (((430, 330), (646, 440), (D1X + 0.24, 0.0), "DETAIL 1 - MODULE CLAMPS ON THE PURLIN"),
+                             ((430, 210), (646, 315), (D2X + 0.33, -0.02), "DETAIL 2 - RAFTER TO POST"),
+                             ((430, 92), (646, 195), (D3X - 0.02, 0.0), "DETAIL 3 - POST AT GROUND LEVEL")):
+    vport(p1_, p2_, 200.0, cx_, title=(ttl, sc(200.0)), bar=(0.05, 4), frame=True)
+on("P-NOTE")
+bold(655, 575, "PARTS PER TABLE", 3.0, "TL")
+n_t = SUM["n_tables"]
+parts = [("PV module", 2 * MPS), ("Post / pile, front", F_N), ("Post / pile, rear", F_N), ("Rafter", F_N),
+         ("Diagonal brace", F_N), ("Purlin line (table length)", 4), ("Mid clamp", 4 * (MPS - 1)), ("End clamp", 8),
+         ("Rafter bracket", F_N), ("Bolt set M12 8.8 HDG", F_N * 6)]
+pt_rows = [["ITEM", "TABLE", "PLANT"]] + [[a, str(b), fmt(b * n_t)] for a, b in parts]
+yb_ = grid_table(655, 569, [92, 32, 48], pt_rows, h=1.85, row_h=5.0, just=["L", "R", "R"])
+notes_column(yb_ - 5, "STRUCTURE NOTES",
+             f"1. FIXED TILT {TILT:.0f}°, 2P PORTRAIT, TABLE {TL:.2f} x {G['slope_len_m']:.2f} m, LOWER EDGE {clr:.2f} m, "
+             f"TOP EDGE {G['top_edge_m']:.2f} m ABOVE FINISHED GROUND (S-101).\\P"
+             "2. MEMBER SECTIONS ARE INDICATIVE. THE STRUCTURE SUPPLIER DESIGNS AND CERTIFIES THE TABLE FOR: TOPIC 6 WIND "
+             "(TILTED-ARRAY COEFFICIENTS FROM WIND-TUNNEL DATA, EDGE ROWS), SAND AND DUST, STANDARD 2800 SEISMIC, "
+             "MODULE CLAMP LOADS FROM THE MODULE MANUAL.\\P"
+             "3. STEEL S350GD OR S355, HOT-DIP GALVANIZED (ISO 1461 / EN 10346 ZM) TO THE ATMOSPHERE CLASS C3-C4; "
+             "FASTENERS HDG OR A2/A4 WITH ISOLATING WASHERS ON GALVANIZED STEEL.\\P"
+             "4. MODULE CLAMPS ONLY IN THE MAKER'S CLAMP ZONES, TORQUE TO THE MODULE MANUAL. SERRATED CLAMPS BOND THE "
+             "FRAMES TO THE PURLINS (IEC 62548-1); OTHERWISE ADD A BONDING JUMPER PER MODULE.\\P"
+             f"5. POST TOPS: FRONT {POST_TOP['F']:.2f} m, REAR {POST_TOP['R']:.2f} m ABOVE GROUND; SLOTTED HOLES TAKE "
+             "PILE-DRIVING TOLERANCE (C-103).", h=2.0)
+mt(30, 74, "LOADS AND DESIGN BASIS: SELF-WEIGHT OF MODULES AND STEEL; WIND TO NATIONAL BUILDING REGULATIONS TOPIC 6 WITH "
+   "THE YAZD BASIC WIND SPEED AND EXPOSURE C; NO SNOW CASE GOVERNS AT THIS SITE (CHECK TOPIC 6 MAP); SEISMIC TO STANDARD 2800 "
+   "(TABLES ARE LIGHT, WIND GOVERNS). DEFLECTION LIMIT L/200 FOR PURLINS AND RAFTERS UNDER SERVICE WIND, SO MODULES STAY "
+   "WITHIN THE MAKER'S ALLOWED BENDING.", 2.1, 390)
+
 for L_ in ("Layout1", "Layout2"):
     try:
         X("layout.delete", name=L_)
@@ -1624,11 +2824,35 @@ if len({s_["id"] for s_ in STRS}) != SUM["n_strings"]:
 n_mv = c.tool("query_entities", layer="E-TRCH-MV", type="Polyline", limit=0)["count"] - 1   # minus the road-crossing duct
 if n_mv != len(MVD["mv"]):
     problems.append(f"MV routes drawn {n_mv} != schedule {len(MVD['mv'])}")
+n_pile = c.tool("query_entities", layer="S-PILE", type="Circle", limit=0)["count"]
+if n_pile != SUM["piles"]:
+    problems.append(f"piles drawn {n_pile} != model {SUM['piles']}")
+n_dc = sum(1 for r_ in cable_csv if r_[1] == "DC string")
+if n_dc != SUM["n_strings"]:
+    problems.append(f"DC cable schedule rows {n_dc} != model strings {SUM['n_strings']}")
+if len(so_rows) != SUM["n_tables"]:
+    problems.append(f"setting-out rows {len(so_rows)} != model tables {SUM['n_tables']}")
 if hashlib.sha256((OUT / "model.json").read_bytes()).hexdigest()[:10] != MODEL_ID:
     problems.append("model.json changed while the set was being drawn")
 if problems:
     die(f"drawing does not match the model: {problems}")
-print(f"verify: OK (tables, inverter labels, LV and MV routes, {n_fill} strings; model {MODEL_ID})")
+print(f"verify: OK (tables, inverter labels, LV and MV routes, {n_fill} strings, {n_pile} piles; model {MODEL_ID})")
+
+# ------------------------------------------------------------------ CSV schedules, written beside the drawings
+import csv  # noqa: E402
+
+
+def write_csv(name, rows):
+    with open(TMP / f"{DWG}-{name}.csv", "w", newline="", encoding="utf-8") as f_:
+        csv.writer(f_).writerows(rows)
+
+
+write_csv("setting-out", [["table", "inverter", "sw_e", "sw_n", "se_e", "ne_n", "model_id"]] + [
+    [t["tag"], f"INV-{t['inv']:02d}", t["x"], t["y"], round(t["x"] + TL, 3), round(t["y"] + TD, 3), MODEL_ID] for t in so_rows]
+    + [[nm, d_, round(x_, 3), round(y_, 3), "", "", MODEL_ID] for nm, d_, x_, y_ in KEYP])
+write_csv("piles", [["pile", "table", "inverter", "type", "e", "n", "above_ground_m", "embedment_m"]] + [
+    [p_["id"], p_["table"], p_["inv"], p_["type"], p_["x"], p_["y"], round(POST_TOP[p_["type"]], 3), emb] for p_ in piles])
+write_csv("cables", cable_csv)
 
 # ------------------------------------------------------------------ save + plot into _build, then move into out/
 c.tool("save", path=str(TMP / f"{DWG}.dwg"))

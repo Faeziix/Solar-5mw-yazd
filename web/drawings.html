@@ -17,9 +17,9 @@
 
 
 <section class="band top"><div class="wrap">
-  <div class="meta"><span>Kavir 5 MW Solar Plant, Yazd Province (fictional site)</span><span>Rev C, 4 Dec 2026</span><span class="status">27 of 27 checks pass</span></div>
+  <div class="meta"><span>Kavir 5 MW Solar Plant, Yazd Province (fictional site)</span><span>Rev D, 4 Dec 2026</span><span class="status">27 of 27 checks pass</span></div>
   <h1>Claude Code drew a 9-sheet A1 set for a 5 MW plant in CADCraft</h1>
-  <p class="lede">A Python design model sizes everything, assigns all 432 strings to inverter inputs and runs 27 rule checks. A build script then drives CADCraft over MCP and draws one DWG with nine A1 sheets, including a PVcase-style string map, then plots the PDFs. Two rounds of review agents checked it, and their findings are fixed in this revision. The same model also builds the plant in 3D: <a href="./">open the 3D model</a>.</p>
+  <p class="lede">A Python design model sizes everything, assigns all 432 strings to inverter inputs and runs 27 rule checks. A build script then drives CADCraft over MCP and draws one DWG with seventeen A1 sheets, from a PVcase-style string map to setting-out, piles, cable schedule and labels, then plots the PDFs. Two rounds of review agents checked the first nine sheets, and their findings are fixed. The same model also builds the plant in 3D: <a href="./">open the 3D model</a>.</p>
   <div class="hero">
     <button class="sheetbtn" data-src="sheets/full/E-102.webp" aria-label="Open sheet E-102 full size"><img src="sheets/E-102.webp" alt="Sheet E-102, string map of the west half at 1:500: every string filled in its inverter's colour, two tints alternating by MPPT, each labelled with its string ID" width="1600" height="1130"></button>
     <div class="cap">E-102 String map, west half, 1:500. Every string is coloured by inverter, with tints alternating by MPPT, and labelled inverter.MPPT.input. Click any sheet to open it full size.</div>
@@ -40,13 +40,13 @@
   <div class="flow">
     <div class="st"><b>1</b><h3>Design model</h3><p><code>design/model.py</code>: string sizing, row pitch, layout, blocks, MPPT assignment, cables, short circuit, pvlib yield with infinite-sheds shading and rear gain, BOM, 27 rule checks.</p></div>
     <div class="st"><b>2</b><h3>One JSON file</h3><p><code>out/model.json</code> holds every table, string, inverter, cable route and result. The build refuses to draw it if any check fails.</p></div>
-    <div class="st"><b>3</b><h3>CADCraft over MCP</h3><p><code>cad/build.py</code> sends about 8,000 CAD commands: layers, blocks with attributes, hatches, dims, layouts, viewports at true scale.</p></div>
-    <div class="st"><b>4</b><h3>Check and plot</h3><p>Queries the drawing back (216 tables, 432 string fills and labels, every cable route), saves DWG and DXF, plots nine A1 PDFs.</p></div>
+    <div class="st"><b>3</b><h3>CADCraft over MCP</h3><p><code>cad/build.py</code> sends thousands of CAD commands: layers, blocks with attributes, hatches, dims, layouts, viewports at true scale.</p></div>
+    <div class="st"><b>4</b><h3>Check and plot</h3><p>Queries the drawing back (216 tables, 432 string fills and labels, 2,592 piles, every cable route), saves DWG and DXF, plots seventeen A1 PDFs and writes the CSV schedules.</p></div>
   </div>
 </div></section>
 
 <section class="band"><div class="wrap">
-  <h2>The nine sheets</h2>
+  <h2>The seventeen sheets</h2>
   <p class="lede">Scroll sideways or use the buttons. Click a sheet to read it full size, or open its PDF.</p>
   <div class="rail" id="rail"></div>
   <div class="navs"><button class="nv" id="prev">Previous</button><button class="nv" id="next">Next</button></div>
@@ -58,7 +58,7 @@
 </div></section>
 
 <section class="band"><div class="wrap">
-  <h2>Review: 6.25 out of 10 in round 1, 7 to 7.5 in round 2, findings fixed in Rev C</h2>
+  <h2>Review: 6.25 out of 10 in round 1, 7 to 7.5 in round 2; Rev D adds eight sheets</h2>
   <p class="lede">Opus review agents went through the set twice: four in round 1, two in round 2. Each card shows what a reviewer found and what changed. A few items stay open as assumptions until site data arrives; they are listed last.</p>
   <div class="rev" id="rev"></div>
 </div></section>
@@ -67,9 +67,12 @@
   <h2>Download the set</h2>
   <p class="lede">Plotted from CADCraft 0.21.0. The source is in <code>/home/faezix/Work/projects/solar-5mw-yazd</code>; <code>bun run sync</code> in <code>web/</code> refreshes this site after a rebuild.</p>
   <ul class="dl">
-    <li><a href="files/KAVIR-5MW-set.pdf" target="_blank" rel="noopener">KAVIR-5MW-set.pdf</a><span>All nine A1 sheets in one PDF</span></li>
-    <li><a href="files/KAVIR-5MW.dwg" download>KAVIR-5MW.dwg</a><span>Drawing file, model space plus nine layouts</span></li>
+    <li><a href="files/KAVIR-5MW-set.pdf" target="_blank" rel="noopener">KAVIR-5MW-set.pdf</a><span>All seventeen A1 sheets in one PDF</span></li>
+    <li><a href="files/KAVIR-5MW.dwg" download>KAVIR-5MW.dwg</a><span>Drawing file, model space plus seventeen layouts</span></li>
     <li><a href="files/KAVIR-5MW.dxf" download>KAVIR-5MW.dxf</a><span>The same drawing as DXF</span></li>
+    <li><a href="files/KAVIR-5MW-setting-out.csv" download>KAVIR-5MW-setting-out.csv</a><span>Table corners and key points in local grid coordinates (C-102)</span></li>
+    <li><a href="files/KAVIR-5MW-piles.csv" download>KAVIR-5MW-piles.csv</a><span>All 2,592 piles: ID, table, type, coordinates (C-103)</span></li>
+    <li><a href="files/KAVIR-5MW-cables.csv" download>KAVIR-5MW-cables.csv</a><span>Every DC, LV, MV and earthing cable with its length (E-401)</span></li>
   </ul>
 </div></section>
 

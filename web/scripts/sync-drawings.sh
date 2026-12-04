@@ -18,4 +18,5 @@ for pdf in "$OUT"/KAVIR-5MW-[A-Z]-[0-9][0-9][0-9].pdf; do
   echo "sheet $n"
 done
 cp "$OUT/KAVIR-5MW-set.pdf" "$OUT/KAVIR-5MW.dwg" "$OUT/KAVIR-5MW.dxf" "$PUB/files/"
+cp "$OUT"/KAVIR-5MW-*.csv "$PUB/files/"
 du -sh "$PUB/sheets" "$PUB/files"
