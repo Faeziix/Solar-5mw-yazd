@@ -1,0 +1,25 @@
+{
+  "name": "kavir-5mw-3d",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Local 3D site viewer for the Kavir 5 MW PV plant, built from design/model.py",
+  "scripts": {
+    "scene": "cd .. && uv run python design/model.py && uv run python viewer/export_scene.py",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "vite build && vite preview",
+    "drawings": "sh scripts/sync-drawings.sh",
+    "sync": "bun run scene && bun run drawings"
+  },
+  "dependencies": {
+    "@fontsource/hanken-grotesk": "5",
+    "@fontsource/inter": "5",
+    "@fontsource/inter-tight": "5",
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "vite": "7"
+  }
+}

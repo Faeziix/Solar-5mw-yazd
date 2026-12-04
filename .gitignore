@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Node / web
+node_modules/
+web/dist/
+.vercel/
+
+# Build failure marker
+BUILD-FAILED.txt

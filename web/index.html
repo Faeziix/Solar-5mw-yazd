@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kavir 5 MW 3D</title>
+<style>body{margin:0;font-family:Inter,system-ui,sans-serif}</style>
+</head>
+<body>
+<nav class="site" aria-label="Site">
+  <a class="brand" href="./">Kavir 5 MW Solar Plant</a>
+  <div class="links">
+    <a href="./" aria-current="page">3D model</a>
+    <a href="./drawings.html">Drawing set</a>
+    <a href="./files/KAVIR-5MW-set.pdf" target="_blank" rel="noopener">PDF set</a>
+  </div>
+</nav>
+<header class="band top">
+  <div>
+    <h1>Kavir 5 MW, the plant in 3D</h1>
+    <p class="lede">The same design model that draws the A1 set, built as a 3D site: every table, module, pile, inverter and cable route where the model puts it. Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom, click a module to see its string.</p>
+  </div>
+  <div class="figs" id="figs"></div>
+</header>
+
+<section class="stage" aria-label="3D site model">
+  <div class="view" id="view">
+    <div id="msg">Loading the 3D model…</div>
+    <div class="lbls" id="lbls"></div>
+    <div class="views" role="group" aria-label="Camera views">
+      <button id="v-site" aria-pressed="true">Whole site</button>
+      <button id="v-block" aria-pressed="false">MV station</button>
+      <button id="v-rows" aria-pressed="false">Along a row</button>
+      <button id="v-top" aria-pressed="false">Plan</button>
+    </div>
+    <div class="compass" title="North"><svg viewBox="0 0 30 30" id="nArrow" aria-hidden="true"><path d="M15 9 L19 26 L15 23 L11 26 Z" fill="currentColor"/><text x="15" y="8" text-anchor="middle" font-size="9" font-weight="700" fill="currentColor">N</text></svg></div>
+  </div>
+  <aside class="side">
+    <div>
+      <h3>Colour modules by</h3>
+      <div class="seg" role="group" aria-label="Colour modules by">
+        <button id="c-nat" aria-pressed="true">Module</button>
+        <button id="c-inv" aria-pressed="false">Inverter</button>
+        <button id="c-str" aria-pressed="false">String</button>
+      </div>
+    </div>
+    <div>
+      <h3>Show</h3>
+      <label class="tg"><input type="checkbox" id="t-cab" checked> Cable routes (DC, LV, 20 kV)</label>
+      <label class="tg"><input type="checkbox" id="t-lbl" checked> Labels</label>
+      <label class="tg"><input type="checkbox" id="t-fen" checked> Fence</label>
+    </div>
+    <div id="sel"><h3>Selected string</h3><p>Click any module to see its string, inverter, MPPT input and cable run.</p></div>
+  </aside>
+  <div class="sunbar">
+    <h3>Sun, solar time at 31.8° N</h3>
+    <div class="sunrow">
+      <select id="day" aria-label="Day">
+        <option value="355" selected>21 Dec (design day)</option>
+        <option value="80">21 Mar</option>
+        <option value="172">21 Jun</option>
+      </select>
+      <input type="range" id="hr" min="5" max="19" step="0.25" value="9" aria-label="Time of day">
+      <span id="hrTxt">09:00</span>
+    </div>
+    <p id="sunTxt"></p>
+  </div>
+</section>
+
+<section class="band below">
+  <div>
+    <h2>Inverter colours</h2>
+    <ul class="key" id="key"></ul>
+    <p class="lede" style="margin-top:12px">Each colour is one 300 kW string inverter with its 12 tables. The west half (INV-01 to 09) feeds MVS-A, the east half (INV-10 to 18) feeds MVS-B, so each colour appears once in each half. In string mode the two strings of a table share one MPPT and alternate light and dark by MPPT, as on drawings E-102 and E-103.</p>
+  </div>
+  <div>
+    <h2>What the model shows, and what it assumes</h2>
+    <ul class="notes" id="notes">
+      <li>Tables are 2 modules high in portrait and 26 long, tilted 25° to the south on a 9.0 m row pitch. On 21 December at 09:00 the rows need 7.99 m to stay unshaded, which the sun clock shows live.</li>
+      <li>Each table stands on 6 frames with front and rear posts, 12 posts in all. The 2.0 m pile embedment is below ground and not drawn.</li>
+      <li>The ground is flat because there is no topographic survey yet. With survey data, the model can set each pile to the terrain and this view will follow it.</li>
+      <li>Inverters, MV skids, the control building and the water tanks are simple shapes at their true footprint and position, not maker models.</li>
+      <li>Cable routes are the model's own: DC homeruns under the tables, LV runs in the trench along the road, and 20 kV feeders on the road side of the trench.</li>
+    </ul>
+    <p class="lede" id="mid"></p>
+  </div>
+</section>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+/* VOICE work: an engineering model to inspect, quiet chrome around one big viewport
+   IDEA the 3D model space of a ground-mount design tool: the plant on desert ground under the real Yazd sun
+   PICTURE the live 3D plant, full width, with views, colour modes and a sun clock on top of it
+   COLOUR white / near-black page; sand ground, module blue, galvanised steel in the scene; brick red for selection
+   TYPE Inter Tight 700 + Inter
+   LAYOUT laptop: title and figures in one row, viewport below with panels floating in it; phone: title, viewport, controls stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1318);--ink:light-dark(#14181f,#e7eaee);--mute:light-dark(#59616d,#9aa3ae);--line:light-dark(#dde1e6,#2a3038);--panel:light-dark(rgba(255,255,255,.93),rgba(17,21,27,.92));--acc:#d9482b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:end;padding-bottom:20px}
+h1{font:700 clamp(32px,4.2vw,48px)/1.05 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font:700 24px/1.15 "Inter Tight",Inter,sans-serif;letter-spacing:-.01em;margin:0 0 12px}
+.lede{margin:0;color:var(--mute);max-width:62ch}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;border-top:1px solid var(--line)}
+.figs div{padding:10px 12px 0 0}
+.figs b{display:block;font:700 clamp(22px,2.4vw,28px)/1.1 "Inter Tight",Inter,sans-serif;white-space:nowrap}
+.figs span{font-size:13px;color:var(--mute)}
+.stage{position:relative;margin-inline:max(4vw,16px)}
+.view{position:relative;height:clamp(440px,74svh,820px);border-radius:6px;overflow:hidden;background:#bcd0e2;touch-action:none}
+.view canvas{display:block;width:100%;height:100%}
+#msg{position:absolute;inset:0;display:grid;place-items:center;color:#22303f;font-weight:600}
+.lbls{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.lbl{position:absolute;transform:translate(-50%,-130%);background:rgba(15,19,24,.78);color:#fff;font-size:13px;line-height:1.2;padding:3px 7px;border-radius:3px;white-space:nowrap}
+.views{position:absolute;left:12px;top:12px;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100% - 24px)}
+button,select{font:600 14px/1 Inter,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;min-height:40px;padding:0 13px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.compass{position:absolute;right:14px;bottom:14px;width:46px;height:46px;border-radius:50%;background:var(--panel);display:grid;place-items:center}
+.compass svg{width:30px;height:30px}
+.side{position:absolute;right:12px;top:12px;width:300px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;display:grid;gap:14px}
+.side h3,.sunbar h3{margin:0 0 6px;font:600 13px/1.3 Inter,sans-serif;color:var(--mute)}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+.seg button{flex:1 1 auto;padding:0 10px}
+.tg{display:flex;align-items:center;gap:8px;font-size:15px;min-height:30px;cursor:pointer}
+.tg input{width:18px;height:18px;accent-color:var(--acc)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0;font-size:14px}
+dt{color:var(--mute)}dd{margin:0;font-weight:600}
+#sel p{margin:0;font-size:14px;color:var(--mute)}
+.sunbar{position:absolute;left:12px;bottom:12px;width:min(560px,calc(100% - 90px));background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px}
+.sunrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.sunrow input[type=range]{flex:1 1 180px;height:40px;accent-color:#e0a21b}
+#hrTxt{font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+#sunTxt{margin:6px 0 0;font-size:14px}
+#sunTxt b{color:var(--acc)}
+.below{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:clamp(24px,4vw,56px)}
+.key{display:grid;grid-template-columns:repeat(auto-fill,minmax(10.5em,1fr));gap:6px 16px;margin:0;padding:0;list-style:none;font-size:15px}
+.key li{display:flex;align-items:center;gap:8px}
+.key i{width:22px;height:14px;border-radius:2px;flex:none}
+.notes{margin:0;padding-left:1.1em}
+.notes li{margin-bottom:8px}
+a{color:inherit}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.below{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.view{height:62svh;min-height:380px}.side,.sunbar{position:static;width:auto;margin-top:10px}.compass{bottom:12px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
